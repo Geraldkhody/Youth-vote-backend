@@ -22,6 +22,14 @@ class Category(db.Model):
 
     description = db.Column(db.Text, nullable=True)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
+
+    # A test category and its nominees are invisible to the public and to
+    # every real vote total -- see app/services/tallies.py and
+    # docs/TEST_CATEGORY.md. Never flip this on a category that already
+    # has transactions without confirm_exclude_votes, and never flip it
+    # back off once it has any (see app/services/categories.py).
+    is_test = db.Column(db.Boolean, nullable=False, default=False)
+
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
     def to_dict(self):
@@ -32,5 +40,6 @@ class Category(db.Model):
             "code_letter": self.code_letter,
             "description": self.description,
             "is_active": self.is_active,
+            "is_test": self.is_test,
             "created_at": self.created_at.isoformat(),
         }

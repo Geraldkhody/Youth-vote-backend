@@ -22,6 +22,7 @@ def create_category_route():
             name=data.get("name"),
             code_letter=data.get("code_letter"),
             description=data.get("description"),
+            is_test=data.get("is_test", False),
         )
     except ValueError as error:
         return jsonify(error=str(error)), 400
@@ -31,9 +32,9 @@ def create_category_route():
 
 @categories_bp.get("")
 def list_categories():
-    """Public: active categories only."""
+    """Public: active, non-test categories only."""
     categories = (
-        Category.query.filter_by(is_active=True).order_by(Category.code_letter).all()
+        Category.query.filter_by(is_active=True, is_test=False).order_by(Category.code_letter).all()
     )
     return jsonify([category.to_dict() for category in categories])
 
@@ -63,6 +64,8 @@ def update_category_route(category_id):
             description=data.get("description"),
             is_active=data.get("is_active"),
             code_letter=data.get("code_letter"),
+            is_test=data.get("is_test"),
+            confirm_exclude_votes=data.get("confirm_exclude_votes", False),
         )
     except ValueError as error:
         return jsonify(error=str(error)), 400

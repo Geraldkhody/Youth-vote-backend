@@ -192,6 +192,52 @@ def test_refused_for_invalid_quantity(app, active_nominee, quantity):
             )
 
 
+# ---------------------------------------------------------------------
+# create_pending_transaction -- TEST-category defence in depth
+# (see docs/TEST_CATEGORY.md and app/services/ussd.py's hidden route)
+# ---------------------------------------------------------------------
+
+@pytest.fixture
+def test_category(app):
+    with app.app_context():
+        category = Category(name="Hidden Test Category", code_letter="Z", is_active=True, is_test=True)
+        db.session.add(category)
+        db.session.commit()
+        return category.id
+
+
+@pytest.fixture
+def test_nominee(app, test_category):
+    with app.app_context():
+        nominee = Nominee(
+            category_id=test_category, code="Z10", full_name="Test Nominee",
+            phone="233241234567", is_active=True,
+        )
+        db.session.add(nominee)
+        db.session.commit()
+        return nominee.id
+
+
+def test_refused_for_test_nominee_without_allowlisted_phone(app, test_nominee):
+    with app.app_context():
+        _set_window(NOW - timedelta(days=1), NOW + timedelta(days=1))
+        app.config["USSD_TEST_PHONES"] = ["233209999999"]  # doesn't include the caller below
+        with pytest.raises(ValueError):
+            create_pending_transaction(
+                nominee_id=test_nominee, phone="233241234567", quantity=1, channel="web", now=NOW,
+            )
+
+
+def test_allowed_for_test_nominee_with_allowlisted_phone(app, test_nominee):
+    with app.app_context():
+        _set_window(NOW - timedelta(days=1), NOW + timedelta(days=1))
+        app.config["USSD_TEST_PHONES"] = ["233241234567"]
+        transaction = create_pending_transaction(
+            nominee_id=test_nominee, phone="233241234567", quantity=1, channel="web", now=NOW,
+        )
+        assert transaction.status == "pending"
+
+
 def test_large_quantity_has_no_artificial_maximum(app, active_nominee):
     with app.app_context():
         _set_window(NOW - timedelta(days=1), NOW + timedelta(days=1))

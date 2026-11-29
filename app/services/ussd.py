@@ -13,6 +13,8 @@ import logging
 import re
 from datetime import datetime, timezone
 
+from flask import current_app
+
 from app.extensions import db
 from app.models.category import Category
 from app.models.nominee import Nominee
@@ -50,6 +52,10 @@ NOMINEE_NAME_MAX_LENGTH = 24
 MIN_FITTED_NAME_LENGTH = 10
 
 NOMINEE_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}\d{2,3}$")
+
+# Every screen of the hidden TEST-category route starts with this, so a
+# tester can never mistake it for a real ballot -- see docs/TEST_CATEGORY.md.
+TEST_SCREEN_PREFIX = "TEST\n"
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +171,11 @@ def _release(session_id, message):
 
 
 def _add_to_cart(session_id, transaction, nominee):
-    item_name = to_gsm7(f"{transaction.quantity} votes {nominee.code}"[:MAX_ITEM_NAME_LENGTH])
+    # Prefixed from the nominee's own category, not session state -- true
+    # even on a resent AddToCart for a session we'd already forgotten
+    # (see the existing-transaction branch in handle_interaction).
+    item_prefix = "TEST " if nominee.category.is_test else ""
+    item_name = to_gsm7(f"{item_prefix}{transaction.quantity} votes {nominee.code}"[:MAX_ITEM_NAME_LENGTH])
     message = finalize_ussd_message("The request has been submitted. Please wait for a payment prompt soon")
 
     return {
@@ -195,6 +205,59 @@ def _set_step(session_row, step, data=None):
 def _delete_session(session_id):
     UssdSession.query.filter_by(session_id=session_id).delete()
     db.session.commit()
+
+
+# ---------------------------------------------------------------------
+# Hidden TEST-category route (see docs/TEST_CATEGORY.md)
+# ---------------------------------------------------------------------
+
+def _test_access_code():
+    """USSD_TEST_ACCESS_CODE if it's usable, else None.
+
+    "Usable" means: configured, digits only, 3-6 characters long, and not
+    equal to a real main-menu choice ("1", "2") or paging control ("0",
+    "00") -- the length check alone already guarantees that today, but
+    this stays explicit so it can never silently stop being true.
+    """
+    code = (current_app.config.get("USSD_TEST_ACCESS_CODE") or "").strip()
+    if not code.isdigit() or not (3 <= len(code) <= 6):
+        return None
+    if code in ("0", "00", "1", "2"):
+        return None
+    return code
+
+
+def _test_allowed_phones():
+    return current_app.config.get("USSD_TEST_PHONES") or []
+
+
+def _find_test_category_with_active_nominees():
+    test_categories = Category.query.filter_by(is_test=True, is_active=True).order_by(Category.id).all()
+    for category in test_categories:
+        if _active_nominees(category.id):
+            return category
+    return None
+
+
+def _maybe_enter_test_route(session_row, choice):
+    """Hidden TEST-category entry point, reachable only from the main menu
+    and the category list. Returns the response to show the test nominee
+    list, or None for every case that must look exactly like ordinary
+    invalid input -- wrong code, feature off, non-allowlisted phone, or no
+    test category to show -- so the caller falls straight through to its
+    normal invalid-input response with no hint a hidden route exists."""
+    access_code = _test_access_code()
+    if access_code is None or choice != access_code:
+        return None
+
+    if normalize_phone(session_row.phone) not in _test_allowed_phones():
+        return None
+
+    test_category = _find_test_category_with_active_nominees()
+    if test_category is None:
+        return None
+
+    return _show_nominee_page(session_row, test_category.id, start_index=0, history=[], is_test=True)
 
 
 # ---------------------------------------------------------------------
@@ -241,6 +304,10 @@ def _handle_main_menu_choice(session_row, raw_message):
     if choice == "2":
         return _show_category_page(session_row, start_index=0)
 
+    test_response = _maybe_enter_test_route(session_row, choice)
+    if test_response is not None:
+        return test_response
+
     _set_step(session_row, STEP_MAIN_MENU)
     db.session.commit()
     return _ask(
@@ -273,7 +340,12 @@ def _find_active_nominee_by_code(raw_code):
     code = re.sub(r"\s+", "", raw_code or "").upper()
     if not NOMINEE_CODE_PATTERN.match(code):
         return None
-    return Nominee.query.filter_by(code=code, is_active=True).first()
+    nominee = Nominee.query.filter_by(code=code, is_active=True).first()
+    if nominee is None or nominee.category.is_test:
+        # A test nominee's code must say "not found" here -- this is the
+        # ordinary code-entry path, not the hidden TEST route.
+        return None
+    return nominee
 
 
 # ---------------------------------------------------------------------
@@ -281,7 +353,7 @@ def _find_active_nominee_by_code(raw_code):
 # ---------------------------------------------------------------------
 
 def _active_categories():
-    return Category.query.filter_by(is_active=True).order_by(Category.code_letter).all()
+    return Category.query.filter_by(is_active=True, is_test=False).order_by(Category.code_letter).all()
 
 
 def _active_nominees(category_id):
@@ -386,6 +458,10 @@ def _handle_category_choice(session_row, raw_message):
     history = data.get("history", [])
     choice = raw_message.strip()
 
+    test_response = _maybe_enter_test_route(session_row, choice)
+    if test_response is not None:
+        return test_response
+
     if choice == "0" and has_more:
         return _show_category_page(session_row, start_index=next_index, history=history + [start_index])
 
@@ -402,16 +478,23 @@ def _handle_category_choice(session_row, raw_message):
     return _show_category_page(session_row, start_index=start_index, history=history, error=True)
 
 
-def _show_nominee_page(session_row, category_id, start_index, history=None, error=False):
+def _show_nominee_page(session_row, category_id, start_index, history=None, error=False, is_test=False):
     history = history if history is not None else []
     nominees = _active_nominees(category_id)
     header = "Sorry, that's not valid.\nChoose a nominee:" if error else "Choose a nominee:"
+    if is_test:
+        header = TEST_SCREEN_PREFIX + header
     has_back = start_index > 0
     selected, has_more, next_index, message = _build_page_and_message(
         nominees, start_index, header, _nominee_line, has_back,
     )
 
     if not selected:
+        if is_test:
+            # Nothing left to show on the hidden route -- there's nowhere
+            # else for it to go, so end the session exactly like any other
+            # dead end, with no hint this was ever special.
+            return _show_main_menu_or_closed_message(session_row, _naive_utc_now())
         # No active nominees in this category -- go back to the category list.
         return _show_category_page(session_row, start_index=0, history=[])
 
@@ -423,6 +506,7 @@ def _show_nominee_page(session_row, category_id, start_index, history=None, erro
         "has_more": has_more,
         "has_back": has_back,
         "history": history,
+        "is_test": is_test,
     })
     db.session.commit()
     return _ask(session_row.session_id, message, data_type="select")
@@ -437,14 +521,21 @@ def _handle_nominee_choice(session_row, raw_message, now):
     start_index = data.get("start_index", 0)
     category_id = data.get("category_id")
     history = data.get("history", [])
+    is_test = data.get("is_test", False)
     choice = raw_message.strip()
 
     if choice == "0" and has_more:
-        return _show_nominee_page(session_row, category_id, start_index=next_index, history=history + [start_index])
+        return _show_nominee_page(
+            session_row, category_id, start_index=next_index,
+            history=history + [start_index], is_test=is_test,
+        )
 
     if choice == "00" and has_back:
         previous_start = history[-1] if history else 0
-        return _show_nominee_page(session_row, category_id, start_index=previous_start, history=history[:-1])
+        return _show_nominee_page(
+            session_row, category_id, start_index=previous_start,
+            history=history[:-1], is_test=is_test,
+        )
 
     if choice not in ("0", "00") and choice.isdigit():
         position = int(choice) - start_index
@@ -454,10 +545,16 @@ def _handle_nominee_choice(session_row, raw_message, now):
             if nominee is None:
                 # Went inactive between listing and choosing -- treat it
                 # like an invalid choice rather than crash.
-                return _show_nominee_page(session_row, category_id, start_index=start_index, history=history, error=True)
+                return _show_nominee_page(
+                    session_row, category_id, start_index=start_index,
+                    history=history, error=True, is_test=is_test,
+                )
             return _show_quantity_prompt(session_row, nominee)
 
-    return _show_nominee_page(session_row, category_id, start_index=start_index, history=history, error=True)
+    return _show_nominee_page(
+        session_row, category_id, start_index=start_index,
+        history=history, error=True, is_test=is_test,
+    )
 
 
 # ---------------------------------------------------------------------
@@ -481,6 +578,8 @@ def _fit_name_to_budget(fixed_template, name):
 
 
 def _quantity_message(nominee, fee_pesewas, prefix=""):
+    if nominee.category.is_test:
+        prefix = TEST_SCREEN_PREFIX + prefix
     fixed_template = (
         f"{prefix}Votes for {{name}} ({nominee.code})?\n"
         f"{format_ghs(fee_pesewas)} per vote. Enter a number:"
@@ -547,6 +646,8 @@ def _handle_quantity_entry(session_row, raw_message, now):
 
 
 def _confirm_message(quantity, nominee, amount_pesewas, prefix=""):
+    if nominee.category.is_test:
+        prefix = TEST_SCREEN_PREFIX + prefix
     vote_count_text = "1 vote" if quantity == 1 else f"{quantity} votes"
     fixed_template = (
         f"{prefix}{vote_count_text} for {{name}} ({nominee.code})\n"

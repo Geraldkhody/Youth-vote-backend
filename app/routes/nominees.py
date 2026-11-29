@@ -1,6 +1,7 @@
 from flask import Blueprint, jsonify, request
 
 from app.auth_utils import admin_required
+from app.models.category import Category
 from app.models.nominee import Nominee
 from app.services.nominees import deactivate_nominee, edit_nominee
 
@@ -9,12 +10,16 @@ nominees_bp = Blueprint("nominees", __name__, url_prefix="/api/nominees")
 
 @nominees_bp.get("")
 def list_nominees():
-    """Public: active nominees only, and never their phone numbers."""
-    query = Nominee.query.filter_by(is_active=True)
+    """Public: active nominees in non-test categories only, and never
+    their phone numbers."""
+    query = (
+        Nominee.query.join(Category)
+        .filter(Nominee.is_active.is_(True), Category.is_test.is_(False))
+    )
 
     category_id = request.args.get("category_id")
     if category_id:
-        query = query.filter_by(category_id=category_id)
+        query = query.filter(Nominee.category_id == category_id)
 
     nominees = query.order_by(Nominee.code).all()
     return jsonify([nominee.to_public_dict() for nominee in nominees])

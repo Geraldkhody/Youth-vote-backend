@@ -2,6 +2,7 @@ import random
 import string
 from datetime import datetime, timezone
 
+from flask import current_app
 from sqlalchemy.exc import IntegrityError
 
 from app.extensions import db
@@ -11,6 +12,7 @@ from app.models.vote import Vote
 from app.models.voting_settings import get_settings
 from app.services.pricing import calculate_vote_amount
 from app.services.voting_status import is_voting_open
+from app.utils import normalize_phone
 
 # No audit rows are written in this file. log_audit() (app/services/audit.py)
 # is for admin actions -- there is no admin here, just a voter paying and
@@ -86,6 +88,15 @@ def create_pending_transaction(nominee_id, phone, quantity, channel, hubtel_sess
     nominee = Nominee.query.get(nominee_id)
     if nominee is None or not nominee.is_active:
         raise ValueError("nominee not found or not active")
+
+    # Defence in depth: no matter how the request arrived (the hidden USSD
+    # route is supposed to already have checked this), a transaction for a
+    # TEST-category nominee is refused unless the phone is on the allowlist
+    # -- see docs/TEST_CATEGORY.md.
+    if nominee.category.is_test:
+        allowed_phones = current_app.config.get("USSD_TEST_PHONES") or []
+        if normalize_phone(phone) not in allowed_phones:
+            raise ValueError("this nominee is in a test category; phone is not allowlisted")
 
     # Also validates quantity (whole number, at least 1, no overflow).
     amount_pesewas = calculate_vote_amount(quantity, settings.vote_fee_pesewas)

@@ -26,7 +26,10 @@ def create_nomination():
         return jsonify(error="nominator_name is required"), 400
 
     category = Category.query.get(category_id)
-    if category is None or not category.is_active:
+    if category is None or not category.is_active or category.is_test:
+        # A test category id is treated exactly like a nonexistent one --
+        # the public nomination form must never be able to tell the
+        # difference (see docs/TEST_CATEGORY.md).
         return jsonify(error="category does not exist or is not active"), 400
 
     nominee_phone = normalize_phone(data.get("nominee_phone"))

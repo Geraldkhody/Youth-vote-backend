@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 from flask import Blueprint, jsonify, request
 
 from app.auth_utils import admin_required
+from app.models.category import Category
+from app.models.nominee import Nominee
 from app.models.transaction import Transaction
 from app.services.pricing import format_cedis
 
@@ -37,6 +39,7 @@ def _to_summary(transaction, now):
         "reference": transaction.reference,
         "nominee_code": nominee.code if nominee else None,
         "nominee_name": nominee.full_name if nominee else None,
+        "is_test": bool(nominee.category.is_test) if nominee else False,
         "quantity": transaction.quantity,
         "amount_cedis": format_cedis(transaction.amount_pesewas),
         "status": transaction.status,
@@ -56,11 +59,21 @@ def _to_summary(transaction, now):
 @admin_required
 def list_transactions():
     """Latest 100 transactions, newest first. Optional ?status=,
-    ?needs_review= and ?callback_overdue= filters. No raw payloads and no
-    Hubtel credentials -- just enough for an admin to see what's happened
-    and spot anything flagged for review."""
+    ?needs_review=, ?callback_overdue= and ?test= filters. No raw payloads
+    and no Hubtel credentials -- just enough for an admin to see what's
+    happened and spot anything flagged for review."""
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     query = Transaction.query
+
+    # test=all (default) returns everything; "only" and "exclude" join
+    # through to the nominee's category so a real voting report never
+    # mixes test amounts into real totals (see docs/TEST_CATEGORY.md).
+    test_filter = (request.args.get("test") or "all").lower()
+    if test_filter in ("only", "exclude"):
+        query = query.join(Nominee, Transaction.nominee_id == Nominee.id).join(
+            Category, Nominee.category_id == Category.id,
+        )
+        query = query.filter(Category.is_test.is_(test_filter == "only"))
 
     status = request.args.get("status")
     if status:

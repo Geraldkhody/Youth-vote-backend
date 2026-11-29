@@ -717,6 +717,156 @@ def test_no_cedi_sign_literal_in_ussd_source_files():
         assert "₵" not in source, f"cedi sign literal found in {relative_path}"
 
 
+# ---------------------------------------------------------------------
+# Hidden TEST-category route (see docs/TEST_CATEGORY.md)
+# ---------------------------------------------------------------------
+
+DEFAULT_CALLER = "233200585542"  # matches _req()'s default Mobile
+
+
+def _enable_test_route(app, access_code="482913", phones=(DEFAULT_CALLER,)):
+    """Call from inside an app context."""
+    app.config["USSD_TEST_ACCESS_CODE"] = access_code
+    app.config["USSD_TEST_PHONES"] = list(phones)
+
+
+@pytest.fixture
+def test_category_with_nominee(app):
+    with app.app_context():
+        category = Category(name="Hidden Test Category", code_letter="Z", is_active=True, is_test=True)
+        db.session.add(category)
+        db.session.commit()
+
+        nominee = Nominee(
+            category_id=category.id, code="Z10", full_name="Test Nominee",
+            phone="233241234567", is_active=True,
+        )
+        db.session.add(nominee)
+        db.session.commit()
+        return category.id, nominee.id
+
+
+def test_access_code_at_main_menu_shows_test_nominee_list(app, test_category_with_nominee):
+    with app.app_context():
+        _open_voting()
+        _enable_test_route(app)
+
+        handle_interaction(_req("s1", type_="initiation"), now=NOW)
+        response = handle_interaction(_req("s1", "482913"), now=NOW)
+
+        assert response["Type"] == "response"
+        assert response["Message"].startswith("TEST")
+        assert "Test Nominee" in response["Message"]
+
+
+def test_access_code_at_category_list_shows_test_nominee_list(app, test_category_with_nominee, two_categories):
+    with app.app_context():
+        _open_voting()
+        _enable_test_route(app)
+
+        handle_interaction(_req("s1", type_="initiation"), now=NOW)
+        handle_interaction(_req("s1", "2"), now=NOW)  # real category list
+        response = handle_interaction(_req("s1", "482913"), now=NOW)
+
+        assert response["Type"] == "response"
+        assert response["Message"].startswith("TEST")
+        assert "Test Nominee" in response["Message"]
+
+
+def test_non_allowlisted_phone_gets_identical_invalid_response(app, test_category_with_nominee):
+    with app.app_context():
+        _open_voting()
+        _enable_test_route(app, phones=["233209999999"])  # not the caller in _req()
+
+        handle_interaction(_req("s1", type_="initiation"), now=NOW)
+        test_attempt = handle_interaction(_req("s1", "482913"), now=NOW)
+
+        handle_interaction(_req("s2", type_="initiation"), now=NOW)
+        invalid_attempt = handle_interaction(_req("s2", "999999"), now=NOW)
+
+        assert test_attempt["Message"] == invalid_attempt["Message"]
+        assert "TEST" not in test_attempt["Message"]
+
+
+def test_route_off_when_access_code_not_configured(app, test_category_with_nominee):
+    with app.app_context():
+        _open_voting()
+        _enable_test_route(app, access_code="")
+
+        handle_interaction(_req("s1", type_="initiation"), now=NOW)
+        response = handle_interaction(_req("s1", "482913"), now=NOW)
+
+        assert "TEST" not in response["Message"]
+        assert "not valid" in response["Message"]
+
+
+def test_route_off_when_phones_not_configured(app, test_category_with_nominee):
+    with app.app_context():
+        _open_voting()
+        _enable_test_route(app, phones=[])
+
+        handle_interaction(_req("s1", type_="initiation"), now=NOW)
+        response = handle_interaction(_req("s1", "482913"), now=NOW)
+
+        assert "TEST" not in response["Message"]
+        assert "not valid" in response["Message"]
+
+
+def test_access_code_at_quantity_step_is_treated_as_a_normal_quantity(app, nominee_in_category):
+    with app.app_context():
+        _open_voting()
+        _enable_test_route(app, access_code="911")  # same digits as a real quantity
+
+        handle_interaction(_req("s1", type_="initiation"), now=NOW)
+        handle_interaction(_req("s1", "1"), now=NOW)  # vote with a nominee code
+        handle_interaction(_req("s1", "A47"), now=NOW)  # -> quantity prompt
+        response = handle_interaction(_req("s1", "911"), now=NOW)
+
+        assert response["DataType"] == "confirm"
+        assert "911 votes" in response["Message"]
+
+
+def test_full_test_flow_creates_pending_transaction(app, test_category_with_nominee):
+    category_id, nominee_id = test_category_with_nominee
+    with app.app_context():
+        _open_voting()
+        _enable_test_route(app)
+
+        handle_interaction(_req("s1", type_="initiation"), now=NOW)
+        handle_interaction(_req("s1", "482913"), now=NOW)  # hidden route -> test nominee list
+        handle_interaction(_req("s1", "1"), now=NOW)  # pick the (only) test nominee -> quantity prompt
+        handle_interaction(_req("s1", "2"), now=NOW)  # quantity 2 -> confirm prompt
+        response = handle_interaction(_req("s1", "1"), now=NOW)  # confirm
+
+        assert response["Type"] == "AddToCart"
+        assert response["Item"]["ItemName"].startswith("TEST ")
+
+        transaction = Transaction.query.filter_by(nominee_id=nominee_id, status="pending").first()
+        assert transaction is not None
+        assert transaction.quantity == 2
+        assert transaction.channel == "ussd"
+
+
+def test_test_path_refuses_when_voting_paused_before_confirm(app, test_category_with_nominee):
+    with app.app_context():
+        _open_voting()
+        _enable_test_route(app)
+
+        handle_interaction(_req("s1", type_="initiation"), now=NOW)
+        handle_interaction(_req("s1", "482913"), now=NOW)
+        handle_interaction(_req("s1", "1"), now=NOW)
+        handle_interaction(_req("s1", "2"), now=NOW)
+
+        settings = get_settings()
+        settings.voting_paused = True
+        db.session.commit()
+
+        response = handle_interaction(_req("s1", "1"), now=NOW)
+
+        assert response["Type"] == "release"
+        assert "no longer open" in response["Message"].lower()
+
+
 def test_website_pricing_still_uses_cedi_sign():
     # format_cedis (the website/admin formatter) is untouched by the
     # USSD GSM7 fix -- it's allowed, and expected, to use the cedi sign.

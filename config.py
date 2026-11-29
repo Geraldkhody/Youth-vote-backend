@@ -2,6 +2,8 @@ import os
 from dotenv import load_dotenv
 from urllib.parse import quote_plus
 
+from app.utils import normalize_phone
+
 # Load variables from the .env file into the environment so os.environ.get() can see them.
 load_dotenv()
 
@@ -56,6 +58,28 @@ class Config:
     # real payments.
     HUBTEL_FULFILMENT_ALLOWED_IPS = [
         ip.strip() for ip in os.environ.get("HUBTEL_FULFILMENT_ALLOWED_IPS", "").split(",") if ip.strip()
+    ]
+
+    # Hidden USSD TEST-category route (app/services/ussd.py, see
+    # docs/TEST_CATEGORY.md). The route only exists at all when BOTH of
+    # these are set -- empty (the default) means it's off for everyone,
+    # with no trace in any USSD response either way.
+    #
+    # Format validity (digits only, 3-6 chars) is checked again in
+    # app/services/ussd.py, since that's also where it's compared against
+    # the real menu choices -- a value that fails either check is treated
+    # the same as the feature being off.
+    USSD_TEST_ACCESS_CODE = os.environ.get("USSD_TEST_ACCESS_CODE", "").strip()
+
+    # Comma-separated phone numbers, any of the accepted formats, already
+    # normalised here (to 233XXXXXXXXX) so every check downstream only
+    # ever compares against that one format. Never log this list.
+    USSD_TEST_PHONES = [
+        phone
+        for phone in (
+            normalize_phone(raw) for raw in os.environ.get("USSD_TEST_PHONES", "").split(",")
+        )
+        if phone
     ]
 
     # Deployed frontend origin(s) allowed to call this API, comma-separated.
