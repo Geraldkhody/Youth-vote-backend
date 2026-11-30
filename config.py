@@ -116,3 +116,7 @@ class Config:
         f"mysql+pymysql://{DB_USER}:{quote_plus(DB_PASSWORD)}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
         f"?charset=utf8mb4"
     )
+
+    # How long a cached public rankings payload stays fresh before the next
+    # request recomputes it (see app/services/rankings.py).
+    RANKINGS_CACHE_SECONDS = int(os.environ.get("RANKINGS_CACHE_SECONDS", "60"))

@@ -1,0 +1,292 @@
+"""Tests for the public rankings endpoint and its cache
+(app/services/rankings.py, app/routes/rankings.py)."""
+
+from datetime import datetime, timedelta, timezone
+
+from app.extensions import db
+from app.models.category import Category
+from app.models.nominee import Nominee
+from app.models.transaction import Transaction
+from app.models.vote import Vote
+from app.services.rankings import compute_public_rankings, get_public_rankings
+
+
+def _add_nominee(category_id, code, full_name, is_active=True):
+    nominee = Nominee(
+        category_id=category_id, code=code, full_name=full_name, phone="233241234567", is_active=is_active,
+    )
+    db.session.add(nominee)
+    db.session.commit()
+    return nominee
+
+
+def _add_vote(nominee_id, quantity):
+    transaction = Transaction(
+        reference=f"V{nominee_id}-{quantity}-{db.session.query(Transaction).count()}",
+        channel="web", nominee_id=nominee_id, phone="233241234567",
+        quantity=quantity, unit_fee_pesewas=100, amount_pesewas=100 * quantity, status="success",
+    )
+    db.session.add(transaction)
+    db.session.flush()
+
+    vote = Vote(transaction_id=transaction.id, nominee_id=nominee_id, quantity=quantity)
+    db.session.add(vote)
+    db.session.commit()
+    return vote
+
+
+def _utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# ---------------------------------------------------------------------
+# Ranking logic
+# ---------------------------------------------------------------------
+
+def test_ties_share_a_rank_and_are_ordered_by_name(app, active_category):
+    with app.app_context():
+        bravo = _add_nominee(active_category, "A01", "Bravo")
+        alpha = _add_nominee(active_category, "A02", "Alpha")
+        charlie = _add_nominee(active_category, "A03", "Charlie")
+        _add_vote(bravo.id, 5)
+        _add_vote(alpha.id, 5)
+        _add_vote(charlie.id, 3)
+
+        rankings = compute_public_rankings(_utcnow())
+        nominees = rankings[0]["nominees"]
+
+        assert [(n["rank"], n["full_name"]) for n in nominees] == [
+            (1, "Alpha"), (1, "Bravo"), (3, "Charlie"),
+        ]
+
+
+def test_nominee_with_no_votes_is_last_and_tied(app, active_category):
+    with app.app_context():
+        voted = _add_nominee(active_category, "A01", "Voted")
+        unvoted_a = _add_nominee(active_category, "A02", "Zero A")
+        unvoted_b = _add_nominee(active_category, "A03", "Zero B")
+        _add_vote(voted.id, 1)
+
+        rankings = compute_public_rankings(_utcnow())
+        nominees = rankings[0]["nominees"]
+
+        assert nominees[0] == {"rank": 1, "code": "A01", "full_name": "Voted"}
+        assert [(n["rank"], n["full_name"]) for n in nominees[1:]] == [
+            (2, "Zero A"), (2, "Zero B"),
+        ]
+
+
+def test_vote_of_quantity_five_counts_five(app, active_category):
+    with app.app_context():
+        nominee = _add_nominee(active_category, "A01", "Solo")
+        _add_vote(nominee.id, 5)
+
+        rankings = compute_public_rankings(_utcnow())
+        # only rank/code/full_name are exposed, so check indirectly: a
+        # second nominee with 4 separate single votes must rank below it.
+        other = _add_nominee(active_category, "A02", "Rival")
+        for _ in range(4):
+            _add_vote(other.id, 1)
+
+        rankings = compute_public_rankings(_utcnow())
+        nominees = {n["full_name"]: n["rank"] for n in rankings[0]["nominees"]}
+        assert nominees["Solo"] == 1
+        assert nominees["Rival"] == 2
+
+
+def test_non_success_transaction_does_not_change_ranking(app, active_category):
+    with app.app_context():
+        leader = _add_nominee(active_category, "A01", "Leader")
+        _add_vote(leader.id, 3)
+        other = _add_nominee(active_category, "A02", "Other")
+
+        for status in ("pending", "failed", "cancelled"):
+            transaction = Transaction(
+                reference=f"V{status}", channel="web", nominee_id=other.id, phone="233241234567",
+                quantity=10, unit_fee_pesewas=100, amount_pesewas=1000, status=status,
+            )
+            db.session.add(transaction)
+        db.session.commit()
+
+        rankings = compute_public_rankings(_utcnow())
+        nominees = {n["full_name"]: n["rank"] for n in rankings[0]["nominees"]}
+        # "Other" has no vote at all, so it's tied for last, well behind Leader.
+        assert nominees["Leader"] == 1
+        assert nominees["Other"] == 2
+
+
+def test_test_category_never_appears_in_public_rankings(app, active_category):
+    with app.app_context():
+        test_category = Category(name="Hidden", code_letter="Z", is_test=True)
+        db.session.add(test_category)
+        db.session.commit()
+        nominee = _add_nominee(test_category.id, "Z01", "Ghost")
+        _add_vote(nominee.id, 10)
+
+        rankings = compute_public_rankings(_utcnow())
+        assert [category["name"] for category in rankings] == [Category.query.get(active_category).name]
+
+
+def test_deactivated_nominee_missing_and_does_not_shift_ranks(app, active_category):
+    with app.app_context():
+        leader = _add_nominee(active_category, "A01", "Leader")
+        gone = _add_nominee(active_category, "A02", "Gone", is_active=False)
+        follower = _add_nominee(active_category, "A03", "Follower")
+        _add_vote(leader.id, 10)
+        _add_vote(gone.id, 100)
+        _add_vote(follower.id, 1)
+
+        rankings = compute_public_rankings(_utcnow())
+        names_and_ranks = [(n["full_name"], n["rank"]) for n in rankings[0]["nominees"]]
+        assert names_and_ranks == [("Leader", 1), ("Follower", 2)]
+
+
+# ---------------------------------------------------------------------
+# Public response shape
+# ---------------------------------------------------------------------
+
+FORBIDDEN_KEYS = {"votes", "count", "total", "score", "percent", "share", "gap", "amount"}
+ALLOWED_KEYS = {"rank", "code", "full_name", "id", "name", "visible", "generated_at", "categories", "nominees", "message"}
+
+
+def _scan(value, forbidden_hits, disallowed_hits):
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            if key in forbidden_hits_set:
+                forbidden_hits.append(key)
+            if key not in ALLOWED_KEYS:
+                disallowed_hits.append(key)
+            _scan(inner, forbidden_hits, disallowed_hits)
+    elif isinstance(value, list):
+        for item in value:
+            _scan(item, forbidden_hits, disallowed_hits)
+
+
+forbidden_hits_set = FORBIDDEN_KEYS
+
+
+def test_public_response_never_exposes_vote_numbers(client, active_category):
+    nominee_response = client.get("/api/rankings")
+    assert nominee_response.status_code == 200
+
+    forbidden_hits = []
+    disallowed_hits = []
+    _scan(nominee_response.get_json(), forbidden_hits, disallowed_hits)
+
+    assert forbidden_hits == []
+    assert disallowed_hits == []
+
+
+# ---------------------------------------------------------------------
+# Query count stays constant
+# ---------------------------------------------------------------------
+
+def test_query_count_does_not_grow_with_rows(app):
+    from sqlalchemy import event
+
+    with app.app_context():
+        categories = [Category(name=f"Cat {i}", code_letter=chr(65 + i)) for i in range(12)]
+        db.session.add_all(categories)
+        db.session.commit()
+
+        for category in categories:
+            for n in range(30):
+                nominee = _add_nominee(category.id, f"{category.code_letter}{n:02d}", f"Nominee {n}")
+                if n % 3 == 0:
+                    _add_vote(nominee.id, n + 1)
+
+        queries = []
+
+        def _counter(conn, cursor, statement, parameters, context, executemany):
+            queries.append(statement)
+
+        event.listen(db.engine, "before_cursor_execute", _counter)
+        try:
+            compute_public_rankings(_utcnow())
+        finally:
+            event.remove(db.engine, "before_cursor_execute", _counter)
+
+        assert len(queries) <= 3
+
+
+# ---------------------------------------------------------------------
+# Cache
+# ---------------------------------------------------------------------
+
+def test_cache_serves_within_ttl_and_recomputes_after(app, active_category):
+    with app.app_context():
+        app.config["RANKINGS_CACHE_SECONDS"] = 60
+        nominee = _add_nominee(active_category, "A01", "Only")
+
+        t0 = _utcnow()
+        payload_1, generated_1 = get_public_rankings(t0)
+        assert payload_1[0]["nominees"][0]["full_name"] == "Only"
+
+        # Add a second nominee, but ask again within the TTL -- cache wins.
+        _add_nominee(active_category, "A02", "New")
+        payload_2, generated_2 = get_public_rankings(t0 + timedelta(seconds=10))
+        assert len(payload_2[0]["nominees"]) == 1
+        assert generated_2 == generated_1
+
+        # Past the TTL, it recomputes and picks up the new nominee.
+        payload_3, generated_3 = get_public_rankings(t0 + timedelta(seconds=61))
+        assert len(payload_3[0]["nominees"]) == 2
+        assert generated_3 > generated_1
+
+
+def test_simultaneous_recompute_does_not_error(app, active_category):
+    from app.services.rankings import _store_cache
+
+    with app.app_context():
+        now = _utcnow()
+        payload = [{"id": active_category, "name": "x", "nominees": []}]
+        # Simulate two requests racing to store the very first cache row.
+        _store_cache(payload, now)
+        _store_cache(payload, now)  # second call must not raise
+
+        from app.models.rankings_cache import RankingsCache
+        assert RankingsCache.query.count() == 1
+
+
+# ---------------------------------------------------------------------
+# rankings_visible
+# ---------------------------------------------------------------------
+
+def test_rankings_visible_false_hides_everything(client, logged_in_client):
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_visible": False})
+
+    response = client.get("/api/rankings")
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body == {"visible": False, "message": "Rankings are not available right now."}
+
+
+def test_rankings_visible_true_restores_data(client, logged_in_client, active_category):
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_visible": False})
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_visible": True})
+
+    response = client.get("/api/rankings")
+    assert response.status_code == 200
+    assert response.get_json()["visible"] is True
+
+
+def test_ranking_settings_endpoints_require_login(client):
+    assert client.get("/api/admin/ranking-settings").status_code == 401
+    assert client.patch("/api/admin/ranking-settings", json={"rankings_visible": False}).status_code == 401
+
+
+def test_ranking_settings_refuses_non_boolean(logged_in_client):
+    for bad_value in (1, "true", None, "yes"):
+        response = logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_visible": bad_value})
+        assert response.status_code == 400
+
+
+def test_ranking_settings_change_writes_audit_row(app, logged_in_client):
+    from app.models.audit_log import AuditLog
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_visible": False})
+
+    with app.app_context():
+        rows = AuditLog.query.filter_by(action="ranking_settings.update").all()
+        assert len(rows) == 1
+        assert rows[0].details == {"rankings_visible": {"before": True, "after": False}}

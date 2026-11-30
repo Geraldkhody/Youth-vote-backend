@@ -45,6 +45,11 @@ class VotingSettings(db.Model):
     # Always UTC. Nullable because closing might not be scheduled.
     nominations_closes_at = db.Column(db.DateTime, nullable=True)
 
+    # Whether the public rankings page (see app/services/rankings.py) shows
+    # anything at all. On by default; an admin can hide it without having
+    # to pause voting itself.
+    rankings_visible = db.Column(db.Boolean, nullable=False, default=True)
+
     updated_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
@@ -60,6 +65,7 @@ class VotingSettings(db.Model):
             "voting_opens_at": _isoformat_utc(self.voting_opens_at),
             "voting_closes_at": _isoformat_utc(self.voting_closes_at),
             "voting_paused": self.voting_paused,
+            "rankings_visible": self.rankings_visible,
             "updated_at": _isoformat_utc(self.updated_at),
             "updated_by": self.updated_by,
         }

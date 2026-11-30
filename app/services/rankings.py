@@ -1,0 +1,115 @@
+"""Public rankings: rank order only, never a vote count, for every active,
+non-test category. See CLAUDE.md -- the public never sees a number tied to
+votes, only each nominee's rank.
+"""
+
+from collections import defaultdict
+
+from flask import current_app
+from sqlalchemy.exc import IntegrityError
+
+from app.extensions import db
+from app.models.category import Category
+from app.models.nominee import Nominee
+from app.models.rankings_cache import RankingsCache
+from app.services.tallies import real_vote_totals
+
+# The only cache_key this feature uses -- one shared rankings payload for
+# every visitor, not one per category, so the cache table stays a single row.
+PUBLIC_RANKINGS_CACHE_KEY = "public_rankings"
+
+
+def _rank_nominees(nominees, vote_totals):
+    """Standard competition ranking (1, 1, 3) over one category's
+    nominees: most votes first, ties broken by name (case-insensitive)
+    then id, and a nominee with no votes falls to the bottom naturally."""
+    ordered = sorted(
+        nominees,
+        key=lambda nominee: (-vote_totals.get(nominee.id, 0), nominee.full_name.lower(), nominee.id),
+    )
+
+    ranked = []
+    rank = 0
+    previous_votes = None
+    for position, nominee in enumerate(ordered, start=1):
+        votes = vote_totals.get(nominee.id, 0)
+        if votes != previous_votes:
+            rank = position
+        previous_votes = votes
+        ranked.append({"rank": rank, "code": nominee.code, "full_name": nominee.full_name})
+
+    return ranked
+
+
+def compute_public_rankings(now):
+    """Build the public rankings payload: a list of active, non-test
+    categories (ordered by name), each with its nominees ranked.
+
+    Runs a CONSTANT number of queries (3) no matter how many categories or
+    nominees exist, so this scales -- one query for the categories, one for
+    their nominees, and one (inside real_vote_totals()) for every vote
+    total. `now` is accepted for interface symmetry with get_public_rankings
+    but isn't otherwise used -- ranking is always computed from live state.
+    """
+    categories = (
+        Category.query.filter_by(is_active=True, is_test=False).order_by(Category.name).all()
+    )
+    category_ids = [category.id for category in categories]
+
+    nominees_by_category = defaultdict(list)
+    if category_ids:
+        nominees = Nominee.query.filter(
+            Nominee.category_id.in_(category_ids), Nominee.is_active.is_(True),
+        ).all()
+        for nominee in nominees:
+            nominees_by_category[nominee.category_id].append(nominee)
+
+    vote_totals = real_vote_totals()
+
+    return [
+        {
+            "id": category.id,
+            "name": category.name,
+            "nominees": _rank_nominees(nominees_by_category.get(category.id, []), vote_totals),
+        }
+        for category in categories
+    ]
+
+
+def _store_cache(payload, generated_at):
+    """Upsert the single rankings_cache row. If two requests race to
+    recompute at the same time, the loser's INSERT hits the unique
+    constraint on cache_key -- caught and turned into an UPDATE instead, so
+    neither request errors."""
+    cache = RankingsCache.query.filter_by(cache_key=PUBLIC_RANKINGS_CACHE_KEY).first()
+    if cache is not None:
+        cache.payload = payload
+        cache.generated_at = generated_at
+        db.session.commit()
+        return
+
+    cache = RankingsCache(cache_key=PUBLIC_RANKINGS_CACHE_KEY, payload=payload, generated_at=generated_at)
+    db.session.add(cache)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        cache = RankingsCache.query.filter_by(cache_key=PUBLIC_RANKINGS_CACHE_KEY).first()
+        cache.payload = payload
+        cache.generated_at = generated_at
+        db.session.commit()
+
+
+def get_public_rankings(now):
+    """Return (payload, generated_at) -- the cached rankings payload if
+    it's still younger than RANKINGS_CACHE_SECONDS, otherwise a freshly
+    computed one that's stored back to the cache."""
+    cache = RankingsCache.query.filter_by(cache_key=PUBLIC_RANKINGS_CACHE_KEY).first()
+    if cache is not None:
+        age_seconds = (now - cache.generated_at).total_seconds()
+        if age_seconds < current_app.config["RANKINGS_CACHE_SECONDS"]:
+            return cache.payload, cache.generated_at
+
+    payload = compute_public_rankings(now)
+    _store_cache(payload, now)
+    return payload, now

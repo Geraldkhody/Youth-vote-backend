@@ -47,6 +47,8 @@ def create_app(config_overrides=None):
     from app.routes.voting_settings import voting_bp, admin_voting_bp
     from app.routes.nomination_settings import nomination_status_bp, admin_nomination_bp
     from app.routes.transactions_admin import admin_transactions_bp
+    from app.routes.rankings import rankings_bp, admin_rankings_bp
+    from app.routes.tallies_admin import admin_tallies_bp
 
     app.register_blueprint(categories_bp)
     app.register_blueprint(admin_categories_bp)
@@ -61,6 +63,9 @@ def create_app(config_overrides=None):
     app.register_blueprint(nomination_status_bp)
     app.register_blueprint(admin_nomination_bp)
     app.register_blueprint(admin_transactions_bp)
+    app.register_blueprint(rankings_bp)
+    app.register_blueprint(admin_rankings_bp)
+    app.register_blueprint(admin_tallies_bp)
 
     # Hubtel USSD stub routes (app/routes/hubtel.py) only register when a
     # real path token is configured. Without this, the URL would be

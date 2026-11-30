@@ -26,3 +26,20 @@ def real_vote_totals():
         .all()
     )
     return {nominee_id: int(total) for nominee_id, total in rows}
+
+
+def vote_totals_including_test():
+    """{nominee_id: total_votes} for EVERY nominee, test categories
+    included.
+
+    Admin-only. This exists solely for app/routes/tallies_admin.py's
+    ?include_test=1 option -- never use this for anything a non-admin can
+    see, and never use it for the public rankings feature. Use
+    real_vote_totals() for that.
+    """
+    rows = (
+        db.session.query(Vote.nominee_id, db.func.sum(Vote.quantity))
+        .group_by(Vote.nominee_id)
+        .all()
+    )
+    return {nominee_id: int(total) for nominee_id, total in rows}
