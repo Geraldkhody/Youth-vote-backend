@@ -13,6 +13,7 @@ from app.services.ussd_text import (
     finalize_ussd_message,
     format_ghs,
     is_gsm7,
+    is_plain_ascii,
     to_gsm7,
 )
 
@@ -23,28 +24,33 @@ EMOJI_NAME = "Ama \U0001f600"
 CEDI_IN_TEXT = "Cost: ₵1.00"
 EM_DASH_TEXT = "Before — after"
 TAB_TEXT = "Tab\there"
+ACCENTED_NAME = "José Núñez"
 
 
 def test_to_gsm7_handles_open_e_and_open_o_names():
     converted = to_gsm7(OPEN_E_NAME)
     assert is_gsm7(converted)
+    assert is_plain_ascii(converted)
     assert converted == "Efa Mensah"
 
     converted = to_gsm7(OPEN_O_NAME)
     assert is_gsm7(converted)
+    assert is_plain_ascii(converted)
     assert converted == "Odo Boateng"
 
 
 def test_to_gsm7_handles_curly_quotes():
     converted = to_gsm7(CURLY_QUOTES_NAME)
     assert is_gsm7(converted)
+    assert is_plain_ascii(converted)
     assert converted == "D'Angelo \"Jay\""
 
 
 def test_to_gsm7_handles_emoji():
     converted = to_gsm7(EMOJI_NAME)
     assert is_gsm7(converted)
-    assert "?" in converted
+    assert is_plain_ascii(converted)
+    assert " " in converted  # the emoji becomes a space, not "?"
 
 
 def test_to_gsm7_handles_cedi_sign():
@@ -63,6 +69,12 @@ def test_to_gsm7_handles_em_dash():
 def test_to_gsm7_handles_tab():
     converted = to_gsm7(TAB_TEXT)
     assert is_gsm7(converted)
+
+
+def test_to_gsm7_strips_accents_to_plain_ascii():
+    converted = to_gsm7(ACCENTED_NAME)
+    assert is_plain_ascii(converted)
+    assert converted == "Jose Nunez"
 
 
 def test_format_ghs_formats_whole_and_fractional_pesewas():

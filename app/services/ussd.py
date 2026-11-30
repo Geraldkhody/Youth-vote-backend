@@ -7,6 +7,12 @@ AddToCart (handed off to Hubtel's checkout to actually take payment).
 No transaction is created until the user confirms. Nothing here ever
 raises for bad user input -- invalid input always re-shows the current
 screen with a short error, never a crash (see handle_interaction).
+
+Routes must call safe_handle_interaction, not handle_interaction
+directly -- it catches anything handle_interaction itself fails to
+guard against (a database error, a bug) and validates the shape of
+whatever comes back, so Hubtel only ever sees a valid response, never
+an exception or a malformed one.
 """
 
 import logging
@@ -58,6 +64,12 @@ NOMINEE_CODE_PATTERN = re.compile(r"^[A-Z]{1,3}\d{2,3}$")
 TEST_SCREEN_PREFIX = "TEST\n"
 
 logger = logging.getLogger(__name__)
+
+# What Hubtel's interaction API accepts as Type -- used to validate our
+# own response before it's sent (see safe_handle_interaction).
+_VALID_RESPONSE_TYPES = ("response", "release", "AddToCart")
+
+_SAFE_FALLBACK_MESSAGE = "Sorry, something went wrong. Please try again in a moment."
 
 
 def _naive_utc_now():
@@ -136,6 +148,84 @@ def handle_interaction(body, now=None):
 
     # Unknown/unexpected step -- never crash, just restart at the top.
     return _show_main_menu_or_closed_message(session_row, now)
+
+
+def safe_handle_interaction(body, now=None):
+    """The route-facing entry point. Wraps handle_interaction so that
+    nothing -- a database error, a bug, anything -- can ever reach
+    Hubtel as a 500 or an HTML error page: Hubtel treats anything that
+    isn't its exact JSON shape as a broken session ("Error UUE") and
+    shows the voter a raw provider error instead of our own message.
+
+    Returns (response, note): response is always a valid Hubtel
+    response dict; note is None when nothing went wrong, otherwise a
+    short string (no phone numbers or names) explaining what was
+    replaced, meant for the Hubtel request log.
+    """
+    session_id = body.get("SessionId") if isinstance(body, dict) else None
+
+    try:
+        response = handle_interaction(body, now=now)
+    except Exception as error:  # noqa: BLE001 -- must never let anything through
+        # The stack trace goes to stderr via logger.exception, not to
+        # the log table -- it can't be guaranteed free of user input
+        # (e.g. a DB error message echoing a query value), so only the
+        # exception type (never arguments or a message) is safe to
+        # store alongside the request.
+        db.session.rollback()
+        logger.exception("USSD interaction handler raised %s", type(error).__name__)
+        return _safe_release_response(session_id), f"handler exception: {type(error).__name__}"
+
+    if not _is_valid_hubtel_response(response):
+        logger.error("USSD interaction handler built an invalid Hubtel response: %r", response)
+        return _safe_release_response(session_id), "invalid response replaced"
+
+    return response, None
+
+
+def _safe_release_response(session_id):
+    """The one response safe_handle_interaction falls back to whenever
+    something went wrong -- always valid, never dependent on anything
+    that could itself fail to build."""
+    message = _SAFE_FALLBACK_MESSAGE
+    return {
+        "SessionId": session_id or "",
+        "Type": "release",
+        "Message": message,
+        "Label": message,
+        "DataType": "display",
+        "FieldType": "text",
+    }
+
+
+def _is_valid_hubtel_response(response):
+    """True only if response has every field Hubtel's interaction API
+    requires, in the shape it requires. Deliberately strict -- a
+    response Hubtel rejects shows the voter a raw provider error, so a
+    borderline case should fail this check and fall back to the safe
+    release response, not be sent as-is."""
+    if not isinstance(response, dict):
+        return False
+    if not response.get("SessionId"):
+        return False
+    response_type = response.get("Type")
+    if response_type not in _VALID_RESPONSE_TYPES:
+        return False
+    if not response.get("Message"):
+        return False
+    if not response.get("Label"):
+        return False
+    if not response.get("DataType") or not response.get("FieldType"):
+        return False
+
+    item = response.get("Item")
+    if response_type == "AddToCart":
+        if not isinstance(item, dict) or not item:
+            return False
+    elif item:
+        return False
+
+    return True
 
 
 # ---------------------------------------------------------------------

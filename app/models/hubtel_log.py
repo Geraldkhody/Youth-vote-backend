@@ -27,6 +27,13 @@ class HubtelLog(db.Model):
     # IPv6 address.
     source_ip = db.Column(db.String(45), nullable=True)
 
+    # Why the response we actually sent wasn't the normal one, e.g.
+    # "handler exception: OperationalError" or "invalid response
+    # replaced" -- set only by safe_handle_interaction (app/services/
+    # ussd.py). Never contains a phone number, a name, or any other
+    # request detail -- only the fixed short reason strings above.
+    response_note = db.Column(db.String(120), nullable=True)
+
     def to_dict(self):
         return {
             "id": self.id,
@@ -35,4 +42,5 @@ class HubtelLog(db.Model):
             "body": self.body,
             "response_status": self.response_status,
             "source_ip": self.source_ip,
+            "response_note": self.response_note,
         }

@@ -4,7 +4,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from app.services.hubtel import get_client_ip, store_hubtel_log
 from app.services.hubtel_fulfilment import handle_fulfilment_request
-from app.services.ussd import handle_interaction
+from app.services.ussd import safe_handle_interaction
 
 hubtel_bp = Blueprint("hubtel", __name__, url_prefix="/api/hubtel")
 
@@ -24,9 +24,12 @@ def interaction(token):
         return "", 404
 
     body = request.get_json(silent=True) or {}
-    response_body = handle_interaction(body)
+    response_body, response_note = safe_handle_interaction(body)
 
-    store_hubtel_log(kind="interaction", raw_body=body, response_status=200, source_ip=get_client_ip(request))
+    store_hubtel_log(
+        kind="interaction", raw_body=body, response_status=200,
+        source_ip=get_client_ip(request), response_note=response_note,
+    )
     return jsonify(response_body), 200
 
 

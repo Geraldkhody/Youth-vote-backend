@@ -11,6 +11,12 @@ characters. The rest of the message is silently cut, which is exactly
 what happened: a confirm screen with the cedi sign in it got cut off
 before the voter could see "1. Confirm" / "2. Cancel".
 
+Separately, Hubtel's own interaction API rejects "special characters" in
+Message outright -- not just non-GSM7 ones, but anything outside plain
+ASCII (accented letters, the £/¥ signs, Greek letters, ...). So to_gsm7
+targets plain ASCII (32-126) plus newline, a strict subset of GSM7_BASIC,
+rather than GSM7_BASIC itself.
+
 Every piece of text sent to a USSD voter must go through to_gsm7 (or
 finalize_ussd_message, which calls it) before it's sent, and every money
 amount shown to a voter must come from format_ghs, never format_cedis.
@@ -67,10 +73,26 @@ USSD_MAX_CHARS = 160
 # fixed/required text so this never has to cut anything that matters.
 
 
+# Hubtel rejects GSM7's own "special characters" (the £$¥ signs, the
+# accented/Scandinavian letters, the Greek letters -- everything in
+# GSM7_BASIC that isn't plain ASCII), not just non-GSM7 text. So the
+# real target is plain printable ASCII (32-126) plus newline, which is
+# also always a strict subset of GSM7_BASIC.
+_ASCII_PRINTABLE_CODEPOINTS = range(32, 127)
+
+
+def _is_plain_ascii(char):
+    return char == "\n" or ord(char) in _ASCII_PRINTABLE_CODEPOINTS
+
+
 def to_gsm7(text):
-    """Return text with every character replaced by something in
-    GSM7_BASIC: known lookalikes first, then accent-stripping via
-    Unicode NFKD, then "?" for anything left over."""
+    """Return text with every character replaced by something in plain
+    ASCII: known lookalikes first (Ghanaian letters, curly quotes,
+    dashes, the cedi sign, ...), then accent-stripping via Unicode NFKD
+    (so e.g. e-acute or n-tilde become their base letter), then a space
+    for anything left over (emoji, £/¥/Greek letters, anything else
+    outside ASCII) -- never raw non-ASCII text, which is what Hubtel
+    rejects."""
     if not text:
         return text
 
@@ -81,18 +103,25 @@ def to_gsm7(text):
 
     result_chars = []
     for char in text:
-        if char in GSM7_BASIC:
+        if _is_plain_ascii(char):
             result_chars.append(char)
             continue
         decomposed = unicodedata.normalize("NFKD", char)
-        base = "".join(c for c in decomposed if c in GSM7_BASIC)
-        result_chars.append(base if base else "?")
+        base = "".join(c for c in decomposed if _is_plain_ascii(c))
+        result_chars.append(base if base else " ")
     return "".join(result_chars)
 
 
 def is_gsm7(text):
     """True only if every character in text is already in GSM7_BASIC."""
     return all(char in GSM7_BASIC for char in text)
+
+
+def is_plain_ascii(text):
+    """True only if every character in text is plain printable ASCII or
+    a newline -- what to_gsm7's output must always satisfy, and what
+    Hubtel itself requires in Message."""
+    return all(_is_plain_ascii(char) for char in text)
 
 
 def format_ghs(pesewas):

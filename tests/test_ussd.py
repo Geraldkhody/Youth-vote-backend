@@ -6,6 +6,7 @@ route-level wiring (token check, request log, phone masking) is covered
 separately in tests/test_hubtel.py.
 """
 
+import logging
 from datetime import datetime, timedelta
 
 import pytest
@@ -17,8 +18,8 @@ from app.models.category import Category
 from app.models.nominee import Nominee
 from app.models.transaction import Transaction
 from app.models.voting_settings import get_settings
-from app.services.ussd import handle_interaction
-from app.services.ussd_text import is_gsm7
+from app.services.ussd import handle_interaction, safe_handle_interaction
+from app.services.ussd_text import is_gsm7, is_plain_ascii
 
 NOW = datetime(2026, 6, 1, 12, 0, 0)
 
@@ -630,7 +631,8 @@ def test_every_platform_gets_mandatory_response_fields(app, platform):
 # ---------------------------------------------------------------------
 
 # A nominee name combining everything to_gsm7 has to handle: the
-# Ghanaian "open e" and "open o" letters, curly quotes, and an emoji.
+# Ghanaian "open e" and "open o" letters, an accented letter, curly
+# quotes, and an emoji.
 GSM7_HOSTILE_NAME = "Ɛb’Ɔd’é “J” \U0001f600 Mensah"
 
 
@@ -669,8 +671,85 @@ def test_every_screen_in_a_full_flow_is_gsm7_safe_and_within_160_chars(app, nomi
 
         for message in messages:
             assert is_gsm7(message), message
+            assert is_plain_ascii(message), message
             assert len(message) <= 160
             assert "₵" not in message
+
+
+# ---------------------------------------------------------------------
+# safe_handle_interaction (see app/services/ussd.py)
+# ---------------------------------------------------------------------
+
+def test_category_with_hostile_name_produces_ascii_only_response(app, two_categories):
+    """A category named with an accented letter, a curly quote and an
+    emoji must still show up in the category list as plain ASCII, with
+    no raw special character ever reaching Hubtel."""
+    with app.app_context():
+        category_id, _ = two_categories
+        category = Category.query.get(category_id)
+        category.name = "Café “Rising Star” \U0001f600"
+        db.session.commit()
+
+        _open_voting()
+        handle_interaction(_req("s1", type_="initiation"), now=NOW)
+        response, note = safe_handle_interaction(_req("s1", "2", type_="response"), now=NOW)
+
+        assert note is None
+        assert is_plain_ascii(response["Message"])
+        assert "Cafe" in response["Message"]
+        assert "\U0001f600" not in response["Message"]
+
+
+def test_handler_exception_falls_back_to_safe_release_response(app, monkeypatch):
+    """If the handler itself blows up (a database error, a bug -- here
+    simulated by making the category query raise), the voter must still
+    get a valid Hubtel response, never a 500 or an exception."""
+    def _boom(*args, **kwargs):
+        raise RuntimeError("simulated database failure")
+
+    monkeypatch.setattr("app.services.ussd.handle_interaction", _boom)
+
+    with app.app_context():
+        response, note = safe_handle_interaction(_req("s1", "2"), now=NOW)
+
+        assert response["SessionId"] == "s1"
+        assert response["Type"] == "release"
+        assert response["Message"]
+        assert response["Label"]
+        assert response["DataType"] == "display"
+        assert response["FieldType"] == "text"
+        assert "Item" not in response
+        assert note == "handler exception: RuntimeError"
+
+
+def test_handler_exception_is_logged_without_phone_numbers_or_names(app, monkeypatch, caplog):
+    def _boom(*args, **kwargs):
+        raise RuntimeError("failure for 233241234567 / Ama Owusu")
+
+    monkeypatch.setattr("app.services.ussd.handle_interaction", _boom)
+
+    with app.app_context(), caplog.at_level(logging.ERROR):
+        safe_handle_interaction(_req("s1", "2", mobile="233241234567"), now=NOW)
+
+    logged_text = "\n".join(record.getMessage() for record in caplog.records)
+    assert "233241234567" not in logged_text
+    assert "Ama Owusu" not in logged_text
+    assert "RuntimeError" in logged_text
+
+
+def test_invalid_built_response_is_replaced_by_safe_response(app, monkeypatch):
+    def _invalid(*args, **kwargs):
+        return {"SessionId": "s1", "Type": "response", "Message": "", "Label": "x",
+                "DataType": "select", "FieldType": "text"}
+
+    monkeypatch.setattr("app.services.ussd.handle_interaction", _invalid)
+
+    with app.app_context():
+        response, note = safe_handle_interaction(_req("s1", "2"), now=NOW)
+
+        assert response["Type"] == "release"
+        assert response["Message"]
+        assert note == "invalid response replaced"
 
 
 def test_confirm_screen_fits_long_name_and_huge_quantity(app, two_categories):

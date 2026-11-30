@@ -67,11 +67,16 @@ def get_client_ip(request):
     return request.remote_addr
 
 
-def store_hubtel_log(kind, raw_body, response_status, source_ip=None):
+def store_hubtel_log(kind, raw_body, response_status, source_ip=None, response_note=None):
     """Save one Hubtel request/response pair to the test-period log.
 
     This log is for the test period only -- it must be reviewed and pruned
     before going live (see HubtelLog).
+
+    response_note is set only when safe_handle_interaction
+    (app/services/ussd.py) had to replace the real response with its
+    safe fallback -- it's always one of a few fixed, PII-free reason
+    strings, never request data.
     """
     masked_body = mask_phone_numbers(raw_body or {})
     stored_body = _cap_to_max_size(masked_body)
@@ -82,6 +87,7 @@ def store_hubtel_log(kind, raw_body, response_status, source_ip=None):
         body=stored_body,
         response_status=response_status,
         source_ip=source_ip,
+        response_note=response_note,
     )
     db.session.add(log)
     db.session.commit()

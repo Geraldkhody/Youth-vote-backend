@@ -304,6 +304,40 @@ def test_x_forwarded_for_used_when_trust_proxy_headers_enabled():
         db.drop_all()
 
 
+def test_interaction_handler_exception_returns_200_with_safe_response_and_logs_note(monkeypatch):
+    """A broken handler (database error, bug, anything) must never reach
+    Hubtel as a 500 or HTML error page -- the route always replies 200
+    with a valid Hubtel shape, and the Hubtel log records why."""
+    def _boom(*args, **kwargs):
+        raise RuntimeError("simulated database failure")
+
+    monkeypatch.setattr("app.services.ussd.handle_interaction", _boom)
+
+    app = _app_with_hubtel()
+    with app.app_context():
+        db.create_all()
+        client = app.test_client()
+
+        response = client.post(
+            f"/api/hubtel/{HUBTEL_TOKEN}/interaction",
+            json={"Type": "response", "Message": "2", "SessionId": "abc123", "Mobile": "233200585542"},
+        )
+
+        assert response.status_code == 200
+        body = response.get_json()
+        assert body["SessionId"] == "abc123"
+        assert body["Type"] == "release"
+        assert body["Message"]
+        assert body["Label"]
+        assert body["DataType"] == "display"
+        assert body["FieldType"] == "text"
+
+        log = HubtelLog.query.filter_by(kind="interaction").first()
+        assert log.response_note == "handler exception: RuntimeError"
+
+        db.drop_all()
+
+
 def test_admin_hubtel_log_returns_401_when_logged_out():
     app = _app_with_hubtel()
     with app.app_context():
