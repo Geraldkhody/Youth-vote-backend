@@ -1,8 +1,12 @@
+from datetime import datetime, timezone
+
 from flask import Blueprint, jsonify, request
 
 from app.extensions import db
 from app.models.category import Category
 from app.models.nomination import Nomination
+from app.models.voting_settings import get_settings
+from app.services.nomination_status import are_nominations_open
 from app.utils import normalize_phone
 
 nominations_bp = Blueprint("nominations", __name__, url_prefix="/api/nominations")
@@ -10,6 +14,14 @@ nominations_bp = Blueprint("nominations", __name__, url_prefix="/api/nominations
 
 @nominations_bp.post("")
 def create_nomination():
+    # Checked before any validation or database write, so a submission
+    # made while nominations are closed is refused outright -- nothing
+    # about it (even an invalid body) ever gets saved.
+    settings = get_settings()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if not are_nominations_open(settings, now):
+        return jsonify(error="Nominations are closed."), 403
+
     data = request.get_json(silent=True) or {}
 
     category_id = data.get("category_id")

@@ -40,6 +40,11 @@ class VotingSettings(db.Model):
 
     voting_paused = db.Column(db.Boolean, nullable=False, default=False)
 
+    # Nominations are open by default (both columns default to "open").
+    nominations_closed = db.Column(db.Boolean, nullable=False, default=False)
+    # Always UTC. Nullable because closing might not be scheduled.
+    nominations_closes_at = db.Column(db.DateTime, nullable=True)
+
     updated_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),

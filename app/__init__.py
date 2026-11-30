@@ -45,6 +45,7 @@ def create_app(config_overrides=None):
     from app.routes.audit import audit_bp
     from app.routes.hubtel_admin import admin_hubtel_bp
     from app.routes.voting_settings import voting_bp, admin_voting_bp
+    from app.routes.nomination_settings import nomination_status_bp, admin_nomination_bp
     from app.routes.transactions_admin import admin_transactions_bp
 
     app.register_blueprint(categories_bp)
@@ -57,6 +58,8 @@ def create_app(config_overrides=None):
     app.register_blueprint(admin_hubtel_bp)
     app.register_blueprint(voting_bp)
     app.register_blueprint(admin_voting_bp)
+    app.register_blueprint(nomination_status_bp)
+    app.register_blueprint(admin_nomination_bp)
     app.register_blueprint(admin_transactions_bp)
 
     # Hubtel USSD stub routes (app/routes/hubtel.py) only register when a
