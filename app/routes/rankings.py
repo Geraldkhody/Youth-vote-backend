@@ -6,7 +6,7 @@ from app.auth_utils import admin_required
 from app.extensions import db
 from app.models.voting_settings import _isoformat_utc, get_settings
 from app.services.audit import log_audit
-from app.services.rankings import get_public_rankings
+from app.services.rankings import build_public_categories, get_public_rankings
 
 # Public: GET /api/rankings
 rankings_bp = Blueprint("rankings", __name__, url_prefix="/api/rankings")
@@ -17,8 +17,11 @@ admin_rankings_bp = Blueprint("admin_rankings", __name__, url_prefix="/api/admin
 
 @rankings_bp.get("")
 def public_rankings():
-    """Public rank order only -- no vote counts, no totals, no admin
-    fields. Hidden entirely while rankings_visible is off."""
+    """Public rank order, plus each nominee's vote count ONLY when an
+    admin has turned rankings_show_counts on, and each nominee's rounded
+    "level" ONLY when rankings_show_levels is on -- no totals, percentages
+    or other admin fields regardless. Hidden entirely while rankings_visible
+    is off, whatever the other two settings are."""
     settings = get_settings()
 
     if not settings.rankings_visible:
@@ -26,7 +29,19 @@ def public_rankings():
     else:
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         categories, generated_at = get_public_rankings(now)
-        response = jsonify(visible=True, generated_at=_isoformat_utc(generated_at), categories=categories)
+        # Read the CURRENT settings on every request and strip here, so
+        # turning either switch off stops counts/levels immediately without
+        # waiting for the cache to expire, and turning one on needs no recompute.
+        public_categories = build_public_categories(
+            categories, settings.rankings_show_counts, settings.rankings_show_levels,
+        )
+        response = jsonify(
+            visible=True,
+            generated_at=_isoformat_utc(generated_at),
+            show_counts=settings.rankings_show_counts,
+            show_levels=settings.rankings_show_levels,
+            categories=public_categories,
+        )
 
     # Short edge/browser cache -- the server-side cache (RANKINGS_CACHE_SECONDS)
     # is the real freshness control; this just saves repeat requests a round trip.
@@ -37,7 +52,12 @@ def public_rankings():
 @admin_rankings_bp.get("")
 @admin_required
 def get_ranking_settings():
-    return jsonify(rankings_visible=get_settings().rankings_visible)
+    settings = get_settings()
+    return jsonify(
+        rankings_visible=settings.rankings_visible,
+        rankings_show_counts=settings.rankings_show_counts,
+        rankings_show_levels=settings.rankings_show_levels,
+    )
 
 
 @admin_rankings_bp.patch("")
@@ -45,21 +65,42 @@ def get_ranking_settings():
 def patch_ranking_settings():
     data = request.get_json(silent=True) or {}
 
-    if "rankings_visible" not in data:
-        return jsonify(error="rankings_visible is required"), 400
-
-    new_value = data["rankings_visible"]
-    if not isinstance(new_value, bool):
-        return jsonify(error="rankings_visible must be a boolean"), 400
+    if not any(key in data for key in ("rankings_visible", "rankings_show_counts", "rankings_show_levels")):
+        return jsonify(error="rankings_visible, rankings_show_counts or rankings_show_levels is required"), 400
 
     settings = get_settings()
-    if new_value != settings.rankings_visible:
-        log_audit(
-            "ranking_settings.update", "voting_settings", settings.id,
-            {"rankings_visible": {"before": settings.rankings_visible, "after": new_value}},
-            admin_id=g.admin_id,
-        )
-        settings.rankings_visible = new_value
+    changes = {}
+
+    if "rankings_visible" in data:
+        new_value = data["rankings_visible"]
+        if not isinstance(new_value, bool):
+            return jsonify(error="rankings_visible must be a boolean"), 400
+        if new_value != settings.rankings_visible:
+            changes["rankings_visible"] = {"before": settings.rankings_visible, "after": new_value}
+            settings.rankings_visible = new_value
+
+    if "rankings_show_counts" in data:
+        new_value = data["rankings_show_counts"]
+        if not isinstance(new_value, bool):
+            return jsonify(error="rankings_show_counts must be a boolean"), 400
+        if new_value != settings.rankings_show_counts:
+            changes["rankings_show_counts"] = {"before": settings.rankings_show_counts, "after": new_value}
+            settings.rankings_show_counts = new_value
+
+    if "rankings_show_levels" in data:
+        new_value = data["rankings_show_levels"]
+        if not isinstance(new_value, bool):
+            return jsonify(error="rankings_show_levels must be a boolean"), 400
+        if new_value != settings.rankings_show_levels:
+            changes["rankings_show_levels"] = {"before": settings.rankings_show_levels, "after": new_value}
+            settings.rankings_show_levels = new_value
+
+    if changes:
+        log_audit("ranking_settings.update", "voting_settings", settings.id, changes, admin_id=g.admin_id)
         db.session.commit()
 
-    return jsonify(rankings_visible=settings.rankings_visible)
+    return jsonify(
+        rankings_visible=settings.rankings_visible,
+        rankings_show_counts=settings.rankings_show_counts,
+        rankings_show_levels=settings.rankings_show_levels,
+    )

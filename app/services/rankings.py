@@ -1,6 +1,15 @@
-"""Public rankings: rank order only, never a vote count, for every active,
-non-test category. See CLAUDE.md -- the public never sees a number tied to
-votes, only each nominee's rank.
+"""Public rankings: rank order for every active, non-test category. See
+CLAUDE.md -- the public never sees a vote count unless an admin has turned
+on rankings_show_counts, and even then only each nominee's "votes" integer
+is exposed, never a percentage, share, gap or total. Separately, an admin
+can turn on rankings_show_levels to expose each nominee's rounded "level"
+(0-20, relative to its category leader) without ever exposing a count.
+
+The cached payload (see compute_public_rankings/get_public_rankings) always
+carries each nominee's vote count and level internally, so either switch
+can be turned on without a recompute. app/routes/rankings.py strips that
+content out on every request when the matching setting is off -- see
+build_public_categories.
 """
 
 from collections import defaultdict
@@ -19,10 +28,17 @@ from app.services.tallies import real_vote_totals
 PUBLIC_RANKINGS_CACHE_KEY = "public_rankings"
 
 
-def _rank_nominees(nominees, vote_totals):
+def _rank_nominees(nominees, vote_totals, leader_votes, levels_ready):
     """Standard competition ranking (1, 1, 3) over one category's
     nominees: most votes first, ties broken by name (case-insensitive)
-    then id, and a nominee with no votes falls to the bottom naturally."""
+    then id, and a nominee with no votes falls to the bottom naturally.
+
+    When levels_ready, each nominee also gets an integer "level" (0-20):
+    how close it is to leader_votes, rounded DOWN in fixed steps rather
+    than given as an exact ratio -- that's what keeps it from revealing
+    the real vote count. Integer math only (votes * 20 // leader_votes),
+    so only the leader, or a nominee tied with the leader, can reach 20.
+    """
     ordered = sorted(
         nominees,
         key=lambda nominee: (-vote_totals.get(nominee.id, 0), nominee.full_name.lower(), nominee.id),
@@ -36,7 +52,10 @@ def _rank_nominees(nominees, vote_totals):
         if votes != previous_votes:
             rank = position
         previous_votes = votes
-        ranked.append({"rank": rank, "code": nominee.code, "full_name": nominee.full_name})
+        entry = {"rank": rank, "code": nominee.code, "full_name": nominee.full_name, "votes": votes}
+        if levels_ready:
+            entry["level"] = (votes * 20) // leader_votes
+        ranked.append(entry)
 
     return ranked
 
@@ -65,15 +84,24 @@ def compute_public_rankings(now):
             nominees_by_category[nominee.category_id].append(nominee)
 
     vote_totals = real_vote_totals()
+    min_leader_votes = current_app.config["RANKINGS_LEVELS_MIN_LEADER_VOTES"]
 
-    return [
-        {
+    result = []
+    for category in categories:
+        category_nominees = nominees_by_category.get(category.id, [])
+        leader_votes = max((vote_totals.get(n.id, 0) for n in category_nominees), default=0)
+        # min_leader_votes is always >= 1 (enforced in config.py), so this
+        # also guarantees leader_votes > 0 -- a leader with 0 votes never
+        # produces levels. Below the minimum, small numbers would let the
+        # level reveal the exact count, so the category gets no levels at all.
+        levels_ready = leader_votes >= min_leader_votes
+        result.append({
             "id": category.id,
             "name": category.name,
-            "nominees": _rank_nominees(nominees_by_category.get(category.id, []), vote_totals),
-        }
-        for category in categories
-    ]
+            "levels_ready": levels_ready,
+            "nominees": _rank_nominees(category_nominees, vote_totals, leader_votes, levels_ready),
+        })
+    return result
 
 
 def _store_cache(payload, generated_at):
@@ -113,3 +141,29 @@ def get_public_rankings(now):
     payload = compute_public_rankings(now)
     _store_cache(payload, now)
     return payload, now
+
+
+def build_public_categories(categories, show_counts, show_levels):
+    """Turn the cached/computed categories (each nominee carrying an
+    internal "votes" count and, when ready, a "level") into the shape the
+    public response may actually return.
+
+    show_counts and show_levels are independent. "votes" is stripped
+    unless show_counts is on; "level" and "levels_ready" are stripped
+    unless show_levels is on. This runs on every request against the
+    CURRENT settings, so flipping either switch takes effect immediately
+    even while the cache is still warm.
+    """
+    def strip_nominee(nominee):
+        nominee = {key: value for key, value in nominee.items() if key != "votes" or show_counts}
+        if not show_levels:
+            nominee.pop("level", None)
+        return nominee
+
+    built = []
+    for category in categories:
+        new_category = {**category, "nominees": [strip_nominee(n) for n in category["nominees"]]}
+        if not show_levels:
+            new_category.pop("levels_ready", None)
+        built.append(new_category)
+    return built

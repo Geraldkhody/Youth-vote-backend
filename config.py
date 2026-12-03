@@ -120,3 +120,8 @@ class Config:
     # How long a cached public rankings payload stays fresh before the next
     # request recomputes it (see app/services/rankings.py).
     RANKINGS_CACHE_SECONDS = int(os.environ.get("RANKINGS_CACHE_SECONDS", "60"))
+
+    # A category only gets "levels" once its leader has at least this many
+    # votes -- below that, small numbers would let the level reveal the
+    # exact count (see app/services/rankings.py).
+    RANKINGS_LEVELS_MIN_LEADER_VOTES = max(1, int(os.environ.get("RANKINGS_LEVELS_MIN_LEADER_VOTES", "20")))

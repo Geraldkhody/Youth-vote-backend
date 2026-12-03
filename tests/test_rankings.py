@@ -70,7 +70,7 @@ def test_nominee_with_no_votes_is_last_and_tied(app, active_category):
         rankings = compute_public_rankings(_utcnow())
         nominees = rankings[0]["nominees"]
 
-        assert nominees[0] == {"rank": 1, "code": "A01", "full_name": "Voted"}
+        assert nominees[0] == {"rank": 1, "code": "A01", "full_name": "Voted", "votes": 1}
         assert [(n["rank"], n["full_name"]) for n in nominees[1:]] == [
             (2, "Zero A"), (2, "Zero B"),
         ]
@@ -145,36 +145,144 @@ def test_deactivated_nominee_missing_and_does_not_shift_ranks(app, active_catego
 # Public response shape
 # ---------------------------------------------------------------------
 
-FORBIDDEN_KEYS = {"votes", "count", "total", "score", "percent", "share", "gap", "amount"}
-ALLOWED_KEYS = {"rank", "code", "full_name", "id", "name", "visible", "generated_at", "categories", "nominees", "message"}
+# Keys that must NEVER appear anywhere in the public response, regardless
+# of rankings_show_counts/rankings_show_levels -- no percentage, share,
+# gap, total or amount.
+ALWAYS_FORBIDDEN_KEYS = {"count", "total", "score", "percent", "share", "gap", "amount"}
+ALLOWED_KEYS = {
+    "rank", "code", "full_name", "id", "name", "visible", "generated_at",
+    "categories", "nominees", "message", "show_counts", "show_levels",
+}
+# Keys that only ever appear conditionally (stripped when their setting is
+# off) -- never "disallowed" by shape, only checked via forbidden_keys.
+CONDITIONAL_KEYS = {"votes", "level", "levels_ready"}
 
 
-def _scan(value, forbidden_hits, disallowed_hits):
+def _scan(value, forbidden_keys, forbidden_hits, disallowed_hits):
     if isinstance(value, dict):
         for key, inner in value.items():
-            if key in forbidden_hits_set:
+            if key in forbidden_keys:
                 forbidden_hits.append(key)
-            if key not in ALLOWED_KEYS:
+            if key not in ALLOWED_KEYS | CONDITIONAL_KEYS:
                 disallowed_hits.append(key)
-            _scan(inner, forbidden_hits, disallowed_hits)
+            _scan(inner, forbidden_keys, forbidden_hits, disallowed_hits)
     elif isinstance(value, list):
         for item in value:
-            _scan(item, forbidden_hits, disallowed_hits)
+            _scan(item, forbidden_keys, forbidden_hits, disallowed_hits)
 
 
-forbidden_hits_set = FORBIDDEN_KEYS
-
-
-def test_public_response_never_exposes_vote_numbers(client, active_category):
+def test_public_response_has_no_votes_key_when_show_counts_off(client, active_category):
+    """Default state: rankings_show_counts is False, so no "votes" key
+    appears anywhere in the public response."""
     nominee_response = client.get("/api/rankings")
     assert nominee_response.status_code == 200
 
     forbidden_hits = []
     disallowed_hits = []
-    _scan(nominee_response.get_json(), forbidden_hits, disallowed_hits)
+    _scan(nominee_response.get_json(), ALWAYS_FORBIDDEN_KEYS | {"votes"}, forbidden_hits, disallowed_hits)
 
     assert forbidden_hits == []
     assert disallowed_hits == []
+    assert nominee_response.get_json()["show_counts"] is False
+
+
+def test_public_response_has_no_level_keys_by_default(client, active_category):
+    """Default state: rankings_show_levels is False, so no "level" or
+    "levels_ready" key appears anywhere in the public response, scanned
+    recursively over the whole body."""
+    response = client.get("/api/rankings")
+    assert response.status_code == 200
+
+    forbidden_hits = []
+    disallowed_hits = []
+    _scan(response.get_json(), ALWAYS_FORBIDDEN_KEYS | {"level", "levels_ready"}, forbidden_hits, disallowed_hits)
+
+    assert forbidden_hits == []
+    assert disallowed_hits == []
+    assert response.get_json()["show_levels"] is False
+
+
+def test_public_response_includes_votes_when_show_counts_on(client, logged_in_client, active_category):
+    leader = _add_nominee(active_category, "A01", "Leader")
+    follower = _add_nominee(active_category, "A02", "Follower")
+    _add_vote(leader.id, 5)
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_counts": True})
+
+    response = client.get("/api/rankings")
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["show_counts"] is True
+
+    forbidden_hits = []
+    disallowed_hits = []
+    _scan(body, ALWAYS_FORBIDDEN_KEYS, forbidden_hits, disallowed_hits)
+    assert forbidden_hits == []
+    assert disallowed_hits == []
+
+    nominees = {n["full_name"]: n for n in body["categories"][0]["nominees"]}
+    assert nominees["Leader"]["votes"] == 5
+    assert nominees["Leader"]["rank"] == 1
+    assert nominees["Follower"]["votes"] == 0
+    assert nominees["Follower"]["rank"] == 2
+
+
+def test_turning_show_counts_off_hides_votes_immediately_within_cache_ttl(app, client, logged_in_client, active_category):
+    app.config["RANKINGS_CACHE_SECONDS"] = 60
+    nominee = _add_nominee(active_category, "A01", "Only")
+    _add_vote(nominee.id, 3)
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_counts": True})
+    on_response = client.get("/api/rankings")
+    assert on_response.get_json()["categories"][0]["nominees"][0]["votes"] == 3
+
+    # Still well within the cache TTL -- the switch must still take effect at once.
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_counts": False})
+    off_response = client.get("/api/rankings")
+
+    forbidden_hits = []
+    disallowed_hits = []
+    _scan(off_response.get_json(), ALWAYS_FORBIDDEN_KEYS | {"votes"}, forbidden_hits, disallowed_hits)
+    assert forbidden_hits == []
+    assert off_response.get_json()["show_counts"] is False
+
+    # Switching back on again, still inside the TTL, works immediately too -- no recompute needed.
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_counts": True})
+    on_again = client.get("/api/rankings")
+    assert on_again.get_json()["categories"][0]["nominees"][0]["votes"] == 3
+
+
+def test_test_category_and_deactivated_nominees_excluded_when_counts_on(client, logged_in_client, active_category):
+    test_category = Category(name="Hidden", code_letter="Z", is_test=True)
+    db.session.add(test_category)
+    db.session.commit()
+    ghost = _add_nominee(test_category.id, "Z01", "Ghost")
+    _add_vote(ghost.id, 10)
+
+    leader = _add_nominee(active_category, "A01", "Leader")
+    gone = _add_nominee(active_category, "A02", "Gone", is_active=False)
+    _add_vote(leader.id, 5)
+    _add_vote(gone.id, 100)
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_counts": True})
+    response = client.get("/api/rankings")
+    body = response.get_json()
+
+    assert [category["name"] for category in body["categories"]] == [Category.query.get(active_category).name]
+    names = [n["full_name"] for n in body["categories"][0]["nominees"]]
+    assert names == ["Leader"]
+
+
+def test_show_counts_never_matters_when_rankings_hidden(client, logged_in_client, active_category):
+    nominee = _add_nominee(active_category, "A01", "Only")
+    _add_vote(nominee.id, 7)
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_counts": True})
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_visible": False})
+
+    response = client.get("/api/rankings")
+    assert response.status_code == 200
+    assert response.get_json() == {"visible": False, "message": "Rankings are not available right now."}
 
 
 # ---------------------------------------------------------------------
@@ -207,6 +315,43 @@ def test_query_count_does_not_grow_with_rows(app):
             event.remove(db.engine, "before_cursor_execute", _counter)
 
         assert len(queries) <= 3
+
+
+def test_public_route_query_count_does_not_grow_with_rows_counts_on_or_off(app, client, logged_in_client):
+    from sqlalchemy import event
+
+    with app.app_context():
+        categories = [Category(name=f"Cat {i}", code_letter=chr(65 + i)) for i in range(12)]
+        db.session.add_all(categories)
+        db.session.commit()
+
+        for category in categories:
+            for n in range(30):
+                nominee = _add_nominee(category.id, f"{category.code_letter}{n:02d}", f"Nominee {n}")
+                if n % 3 == 0:
+                    _add_vote(nominee.id, n + 1)
+
+    for show_counts in (False, True):
+        logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_counts": show_counts})
+        client.get("/api/rankings")  # warm the cache first -- this test is about the steady state
+
+        queries = []
+
+        def _counter(conn, cursor, statement, parameters, context, executemany):
+            queries.append(statement)
+
+        with app.app_context():
+            event.listen(db.engine, "before_cursor_execute", _counter)
+            try:
+                response = client.get("/api/rankings")
+            finally:
+                event.remove(db.engine, "before_cursor_execute", _counter)
+
+        assert response.status_code == 200
+        # Cache hit: one query for the settings row, one for the cache
+        # row -- never touches categories/nominees/votes, so this stays
+        # flat no matter how many rows exist.
+        assert len(queries) <= 2
 
 
 # ---------------------------------------------------------------------
@@ -273,11 +418,24 @@ def test_rankings_visible_true_restores_data(client, logged_in_client, active_ca
 def test_ranking_settings_endpoints_require_login(client):
     assert client.get("/api/admin/ranking-settings").status_code == 401
     assert client.patch("/api/admin/ranking-settings", json={"rankings_visible": False}).status_code == 401
+    assert client.patch("/api/admin/ranking-settings", json={"rankings_show_counts": True}).status_code == 401
+
+
+def test_ranking_settings_get_returns_both_settings(logged_in_client):
+    response = logged_in_client.get("/api/admin/ranking-settings")
+    assert response.status_code == 200
+    assert response.get_json() == {
+        "rankings_visible": True, "rankings_show_counts": False, "rankings_show_levels": False,
+    }
 
 
 def test_ranking_settings_refuses_non_boolean(logged_in_client):
     for bad_value in (1, "true", None, "yes"):
         response = logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_visible": bad_value})
+        assert response.status_code == 400
+        response = logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_counts": bad_value})
+        assert response.status_code == 400
+        response = logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": bad_value})
         assert response.status_code == 400
 
 
@@ -290,3 +448,198 @@ def test_ranking_settings_change_writes_audit_row(app, logged_in_client):
         rows = AuditLog.query.filter_by(action="ranking_settings.update").all()
         assert len(rows) == 1
         assert rows[0].details == {"rankings_visible": {"before": True, "after": False}}
+
+
+def test_ranking_settings_show_counts_change_writes_audit_row(app, logged_in_client):
+    from app.models.audit_log import AuditLog
+
+    response = logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_counts": True})
+    assert response.status_code == 200
+    assert response.get_json() == {
+        "rankings_visible": True, "rankings_show_counts": True, "rankings_show_levels": False,
+    }
+
+    with app.app_context():
+        rows = AuditLog.query.filter_by(action="ranking_settings.update").all()
+        assert len(rows) == 1
+        assert rows[0].details == {"rankings_show_counts": {"before": False, "after": True}}
+
+
+def test_ranking_settings_show_levels_change_writes_audit_row(app, logged_in_client):
+    from app.models.audit_log import AuditLog
+
+    response = logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": True})
+    assert response.status_code == 200
+    assert response.get_json() == {
+        "rankings_visible": True, "rankings_show_counts": False, "rankings_show_levels": True,
+    }
+
+    with app.app_context():
+        rows = AuditLog.query.filter_by(action="ranking_settings.update").all()
+        assert len(rows) == 1
+        assert rows[0].details == {"rankings_show_levels": {"before": False, "after": True}}
+
+
+# ---------------------------------------------------------------------
+# Standing levels (rankings_show_levels)
+# ---------------------------------------------------------------------
+
+def test_levels_match_expected_rounding(app, client, logged_in_client, active_category):
+    app.config["RANKINGS_LEVELS_MIN_LEADER_VOTES"] = 20
+    votes = [120, 95, 95, 60, 20, 0]
+    names = ["A", "B", "C", "D", "E", "F"]
+    for name, count in zip(names, votes):
+        nominee = _add_nominee(active_category, f"A{names.index(name):02d}", name)
+        if count:
+            _add_vote(nominee.id, count)
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": True})
+    response = client.get("/api/rankings")
+    body = response.get_json()
+    assert body["show_levels"] is True
+
+    category = body["categories"][0]
+    assert category["levels_ready"] is True
+    levels_by_name = {n["full_name"]: n["level"] for n in category["nominees"]}
+    assert levels_by_name == {"A": 20, "B": 15, "C": 15, "D": 10, "E": 3, "F": 0}
+
+
+def test_level_19_vs_20_at_leader_boundary(app, client, logged_in_client, active_category):
+    app.config["RANKINGS_LEVELS_MIN_LEADER_VOTES"] = 20
+    leader = _add_nominee(active_category, "A01", "Leader")
+    follower = _add_nominee(active_category, "A02", "Follower")
+    _add_vote(leader.id, 101)
+    _add_vote(follower.id, 100)
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": True})
+    response = client.get("/api/rankings")
+    levels_by_name = {n["full_name"]: n["level"] for n in response.get_json()["categories"][0]["nominees"]}
+    assert levels_by_name == {"Leader": 20, "Follower": 19}
+
+
+def test_only_leader_or_a_tie_with_leader_reaches_level_20(app, client, logged_in_client, active_category):
+    app.config["RANKINGS_LEVELS_MIN_LEADER_VOTES"] = 20
+    leader = _add_nominee(active_category, "A01", "Leader")
+    almost = _add_nominee(active_category, "A02", "Almost")
+    _add_vote(leader.id, 100)
+    _add_vote(almost.id, 99)
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": True})
+    response = client.get("/api/rankings")
+    levels_by_name = {n["full_name"]: n["level"] for n in response.get_json()["categories"][0]["nominees"]}
+    assert levels_by_name["Almost"] < 20
+    assert levels_by_name["Leader"] == 20
+
+
+def test_category_below_minimum_leader_votes_has_no_levels(app, client, logged_in_client, active_category):
+    app.config["RANKINGS_LEVELS_MIN_LEADER_VOTES"] = 20
+    nominee = _add_nominee(active_category, "A01", "Small")
+    _add_vote(nominee.id, 19)  # leader has fewer votes than the minimum
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": True})
+    response = client.get("/api/rankings")
+    category = response.get_json()["categories"][0]
+
+    assert category["levels_ready"] is False
+    assert all("level" not in n for n in category["nominees"])
+
+
+def test_leader_with_zero_votes_never_produces_levels(app, client, logged_in_client, active_category):
+    app.config["RANKINGS_LEVELS_MIN_LEADER_VOTES"] = 1
+    _add_nominee(active_category, "A01", "Nobody")  # no votes at all
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": True})
+    response = client.get("/api/rankings")
+    category = response.get_json()["categories"][0]
+
+    assert category["levels_ready"] is False
+    assert all("level" not in n for n in category["nominees"])
+
+
+def test_levels_on_counts_off_has_no_votes_key(app, client, logged_in_client, active_category):
+    app.config["RANKINGS_LEVELS_MIN_LEADER_VOTES"] = 20
+    nominee = _add_nominee(active_category, "A01", "Only")
+    _add_vote(nominee.id, 25)
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": True})
+    response = client.get("/api/rankings")
+
+    forbidden_hits = []
+    disallowed_hits = []
+    _scan(response.get_json(), ALWAYS_FORBIDDEN_KEYS | {"votes"}, forbidden_hits, disallowed_hits)
+    assert forbidden_hits == []
+    assert disallowed_hits == []
+
+    category = response.get_json()["categories"][0]
+    assert category["nominees"][0]["level"] == 20
+
+
+def test_levels_and_counts_both_on_has_both_keys(app, client, logged_in_client, active_category):
+    app.config["RANKINGS_LEVELS_MIN_LEADER_VOTES"] = 20
+    nominee = _add_nominee(active_category, "A01", "Only")
+    _add_vote(nominee.id, 25)
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": True})
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_counts": True})
+    response = client.get("/api/rankings")
+
+    forbidden_hits = []
+    disallowed_hits = []
+    _scan(response.get_json(), ALWAYS_FORBIDDEN_KEYS, forbidden_hits, disallowed_hits)
+    assert forbidden_hits == []
+    assert disallowed_hits == []
+
+    nominee_body = response.get_json()["categories"][0]["nominees"][0]
+    assert nominee_body["votes"] == 25
+    assert nominee_body["level"] == 20
+
+
+def test_switching_levels_off_removes_level_keys_immediately_within_cache_ttl(app, client, logged_in_client, active_category):
+    app.config["RANKINGS_CACHE_SECONDS"] = 60
+    app.config["RANKINGS_LEVELS_MIN_LEADER_VOTES"] = 20
+    nominee = _add_nominee(active_category, "A01", "Only")
+    _add_vote(nominee.id, 25)
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": True})
+    on_response = client.get("/api/rankings")
+    assert on_response.get_json()["categories"][0]["nominees"][0]["level"] == 20
+
+    # Still well within the cache TTL -- the switch must still take effect at once.
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": False})
+    off_response = client.get("/api/rankings")
+
+    forbidden_hits = []
+    disallowed_hits = []
+    _scan(off_response.get_json(), ALWAYS_FORBIDDEN_KEYS | {"level", "levels_ready"}, forbidden_hits, disallowed_hits)
+    assert forbidden_hits == []
+    assert off_response.get_json()["show_levels"] is False
+
+    # Switching back on again, still inside the TTL, works immediately too -- no recompute needed.
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": True})
+    on_again = client.get("/api/rankings")
+    assert on_again.get_json()["categories"][0]["nominees"][0]["level"] == 20
+
+
+def test_deactivated_leader_does_not_change_others_levels(app, client, logged_in_client, active_category):
+    app.config["RANKINGS_LEVELS_MIN_LEADER_VOTES"] = 5
+    real_leader = _add_nominee(active_category, "A01", "RealLeader")
+    follower = _add_nominee(active_category, "A02", "Follower")
+    deactivated = _add_nominee(active_category, "A03", "Gone", is_active=False)
+    _add_vote(real_leader.id, 10)
+    _add_vote(follower.id, 5)
+    _add_vote(deactivated.id, 1000)  # would dwarf everyone if it counted
+
+    logged_in_client.patch("/api/admin/ranking-settings", json={"rankings_show_levels": True})
+    response = client.get("/api/rankings")
+    levels_by_name = {n["full_name"]: n["level"] for n in response.get_json()["categories"][0]["nominees"]}
+    assert levels_by_name == {"RealLeader": 20, "Follower": 10}
+
+
+def test_levels_never_float(app, active_category):
+    app.config["RANKINGS_LEVELS_MIN_LEADER_VOTES"] = 1
+    nominee = _add_nominee(active_category, "A01", "Only")
+    _add_vote(nominee.id, 7)
+
+    rankings = compute_public_rankings(_utcnow())
+    level = rankings[0]["nominees"][0]["level"]
+    assert type(level) is int

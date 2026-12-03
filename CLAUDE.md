@@ -25,7 +25,7 @@ A parish youth awards system. Public users nominate people for award categories 
 - Every change by an admin writes an audit row in the same transaction.
 - Audit rows are never edited or deleted. The AuditLog model has no update or delete functions.
 - Never store or return plain passwords or password hashes in responses or audit details.
-- Public responses never include phone numbers or vote counts.
+- Public responses never include phone numbers, and never include vote counts unless an admin has turned on `rankings_show_counts`, in which case only the per-nominee `votes` integer is allowed (no percentage, share, gap, total or amount). They may also include an integer `level` (0 to 20) and `levels_ready` only when an admin has turned on `rankings_show_levels`, independently of `rankings_show_counts`.
 - If the API shape changes, say so, because the frontend depends on it.
 - Code style: intermediate Flask. Familiar patterns, descriptive names, short functions, comments on anything non-obvious (locking, transactions, validation).
 

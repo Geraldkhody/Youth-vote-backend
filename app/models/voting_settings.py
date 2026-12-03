@@ -50,6 +50,15 @@ class VotingSettings(db.Model):
     # to pause voting itself.
     rankings_visible = db.Column(db.Boolean, nullable=False, default=True)
 
+    # Whether the public rankings response includes each nominee's vote
+    # count. Off by default -- only matters while rankings_visible is True.
+    rankings_show_counts = db.Column(db.Boolean, nullable=False, default=False)
+
+    # Whether the public rankings response includes each nominee's rounded
+    # "level" (0-20) relative to its category leader. Off by default, and
+    # independent of rankings_show_counts -- see app/services/rankings.py.
+    rankings_show_levels = db.Column(db.Boolean, nullable=False, default=False)
+
     updated_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
