@@ -54,9 +54,11 @@ class VotingSettings(db.Model):
     # count. Off by default -- only matters while rankings_visible is True.
     rankings_show_counts = db.Column(db.Boolean, nullable=False, default=False)
 
-    # Whether the public rankings response includes each nominee's rounded
-    # "level" (0-20) relative to its category leader. Off by default, and
-    # independent of rankings_show_counts -- see app/services/rankings.py.
+    # Whether the public rankings response includes each nominee's integer
+    # "percent" (share of its category's total confirmed votes). Off by
+    # default, and independent of rankings_show_counts -- see
+    # app/services/rankings.py. Column name kept as-is for the existing
+    # migration; the admin API calls this rankings_show_percent.
     rankings_show_levels = db.Column(db.Boolean, nullable=False, default=False)
 
     updated_at = db.Column(

@@ -17,26 +17,37 @@ from app.services.tallies import real_vote_totals, vote_totals_including_test
 def _rank_nominees(nominees, vote_totals, successful_payments_by_nominee):
     """Same standard competition ranking as the public rankings, but over
     every nominee in the category, active or not, and carrying each
-    nominee's own vote/payment numbers along with its rank."""
+    nominee's own vote/payment numbers along with its rank.
+
+    Also carries "percent": this nominee's share of the category's total
+    votes (every nominee in this list, active or not), to one decimal
+    place -- admin-only, so unlike the public "percent" it isn't rounded
+    to a whole number. 0.0 for every nominee when the category has no votes.
+    """
     ordered = sorted(
         nominees,
         key=lambda nominee: (-vote_totals.get(nominee.id, 0), nominee.full_name.lower(), nominee.id),
     )
 
+    votes_in_order = [vote_totals.get(nominee.id, 0) for nominee in ordered]
+    category_total_votes = sum(votes_in_order)
+
     ranked = []
     rank = 0
     previous_votes = None
     for position, nominee in enumerate(ordered, start=1):
-        votes = vote_totals.get(nominee.id, 0)
+        votes = votes_in_order[position - 1]
         if votes != previous_votes:
             rank = position
         previous_votes = votes
+        percent = round(votes * 100 / category_total_votes, 1) if category_total_votes else 0.0
         ranked.append({
             "rank": rank,
             "code": nominee.code,
             "full_name": nominee.full_name,
             "is_active": nominee.is_active,
             "votes": votes,
+            "percent": percent,
             "successful_payments": successful_payments_by_nominee.get(nominee.id, 0),
         })
 
