@@ -1,4 +1,5 @@
-import random
+import logging
+import secrets
 import string
 from datetime import datetime, timezone
 
@@ -13,6 +14,8 @@ from app.models.voting_settings import get_settings
 from app.services.pricing import calculate_vote_amount
 from app.services.voting_status import is_voting_open
 from app.utils import normalize_phone
+
+logger = logging.getLogger(__name__)
 
 # No audit rows are written in this file. log_audit() (app/services/audit.py)
 # is for admin actions -- there is no admin here, just a voter paying and
@@ -32,8 +35,19 @@ def _generate_reference():
     it stops anyone guessing how many transactions exist, or guessing
     someone else's reference.
     """
-    suffix = "".join(random.choices(REFERENCE_ALPHABET, k=REFERENCE_LENGTH))
+    suffix = "".join(secrets.choice(REFERENCE_ALPHABET) for _ in range(REFERENCE_LENGTH))
     return f"V{suffix}"
+
+
+def _is_duplicate_reference_error(error):
+    """True if `error` (an IntegrityError) is MySQL/MariaDB error 1062
+    (duplicate entry) specifically on the `reference` unique key, as
+    opposed to some other integrity violation (e.g. a bad foreign key)."""
+    orig_args = getattr(error.orig, "args", ())
+    if not orig_args or orig_args[0] != 1062:
+        return False
+    message = str(orig_args[1]) if len(orig_args) > 1 else ""
+    return "reference" in message
 
 
 def _naive_utc_now():
@@ -116,14 +130,23 @@ def create_pending_transaction(nominee_id, phone, quantity, channel, hubtel_sess
 
     # The reference is random, so a collision is extremely unlikely but
     # not impossible -- retry a few times with a fresh reference rather
-    # than letting a rare collision fail the whole request.
+    # than letting a rare collision fail the whole request. Only a
+    # collision on the reference key itself is retried; any other
+    # IntegrityError (e.g. a bad foreign key) is a real bug and must
+    # surface immediately, not be swallowed by this loop.
     for attempt in range(MAX_REFERENCE_ATTEMPTS):
         try:
             db.session.commit()
             return transaction
-        except IntegrityError:
+        except IntegrityError as error:
             db.session.rollback()
+            if not _is_duplicate_reference_error(error):
+                raise
             if attempt == MAX_REFERENCE_ATTEMPTS - 1:
+                logger.error(
+                    "could not generate a unique transaction reference after %d attempts; last tried %r",
+                    MAX_REFERENCE_ATTEMPTS, transaction.reference,
+                )
                 raise
             transaction.reference = _generate_reference()
             db.session.add(transaction)

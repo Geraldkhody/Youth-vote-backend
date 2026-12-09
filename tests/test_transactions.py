@@ -537,6 +537,67 @@ def test_unique_constraint_rejects_second_vote_for_same_transaction(app, active_
 
 
 # ---------------------------------------------------------------------
+# Reference collision retry
+# ---------------------------------------------------------------------
+
+def test_reference_collision_retries_until_a_free_reference_is_found(app, active_nominee, monkeypatch):
+    with app.app_context():
+        _set_window(NOW - timedelta(days=1), NOW + timedelta(days=1))
+
+        # An existing transaction already holds this reference.
+        existing = Transaction(
+            reference="VCOLLIDE0001", channel="web", nominee_id=active_nominee,
+            phone="233241234567", quantity=1, unit_fee_pesewas=100, amount_pesewas=100,
+            status="pending",
+        )
+        db.session.add(existing)
+        db.session.commit()
+
+        # The generator "collides" twice (with the existing reference),
+        # then returns a brand new one.
+        references = iter(["VCOLLIDE0001", "VCOLLIDE0001", "VBRANDNEW001"])
+        monkeypatch.setattr(
+            "app.services.transactions._generate_reference",
+            lambda: next(references),
+        )
+
+        created = create_pending_transaction(
+            nominee_id=active_nominee, phone="233241234568", quantity=1, channel="web", now=NOW,
+        )
+
+        assert created.reference == "VBRANDNEW001"
+        assert Transaction.query.filter_by(reference="VBRANDNEW001").count() == 1
+        assert Transaction.query.count() == 2  # the pre-existing one, plus this one
+
+
+def test_non_reference_integrity_error_is_not_retried(app, active_nominee, monkeypatch):
+    with app.app_context():
+        _set_window(NOW - timedelta(days=1), NOW + timedelta(days=1))
+
+        # Simulate an IntegrityError that has nothing to do with the
+        # reference key (e.g. a foreign key violation) -- this must raise
+        # immediately, with no retry and no second reference generated.
+        class FakeDBError(Exception):
+            pass
+
+        fake_orig = FakeDBError(1452, "Cannot add or update a child row: a foreign key constraint fails")
+        commit_calls = {"count": 0}
+
+        def fake_commit():
+            commit_calls["count"] += 1
+            raise IntegrityError("INSERT", {}, fake_orig)
+
+        monkeypatch.setattr(db.session, "commit", fake_commit)
+
+        with pytest.raises(IntegrityError):
+            create_pending_transaction(
+                nominee_id=active_nominee, phone="233241234567", quantity=1, channel="web", now=NOW,
+            )
+
+        assert commit_calls["count"] == 1
+
+
+# ---------------------------------------------------------------------
 # get_nominee_vote_total
 # ---------------------------------------------------------------------
 

@@ -672,7 +672,7 @@ def _quantity_message(nominee, fee_pesewas, prefix=""):
         prefix = TEST_SCREEN_PREFIX + prefix
     fixed_template = (
         f"{prefix}Votes for {{name}} ({nominee.code})?\n"
-        f"{format_ghs(fee_pesewas)} per vote. Enter a number:"
+        f"{format_ghs(fee_pesewas)} per vote. Enter number of votes:"
     )
     name = _fit_name_to_budget(fixed_template, nominee.full_name)
     return fixed_template.format(name=name)
