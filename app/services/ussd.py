@@ -742,7 +742,6 @@ def _confirm_message(quantity, nominee, amount_pesewas, prefix=""):
     fixed_template = (
         f"{prefix}{vote_count_text} for {{name}} ({nominee.code})\n"
         f"Amount: {format_ghs(amount_pesewas)}\n"
-        "Hubtel may add a small charge.\n"
         "1. Confirm\n2. Cancel"
     )
     name = _fit_name_to_budget(fixed_template, nominee.full_name)
