@@ -70,7 +70,7 @@ def test_nominee_with_no_votes_is_last_and_tied(app, active_category):
         rankings = compute_public_rankings(_utcnow())
         nominees = rankings[0]["nominees"]
 
-        assert nominees[0] == {"rank": 1, "code": "A01", "full_name": "Voted", "votes": 1, "percent": 100}
+        assert nominees[0] == {"rank": 1, "code": "A01", "full_name": "Voted", "votes": 1, "percent": 100.0}
         assert [(n["rank"], n["full_name"]) for n in nominees[1:]] == [
             (2, "Zero A"), (2, "Zero B"),
         ]
@@ -485,18 +485,17 @@ def test_ranking_settings_show_percent_change_writes_audit_row(app, logged_in_cl
 # Percent shares (the percent switch -- DB column rankings_show_levels)
 # ---------------------------------------------------------------------
 
-def test_percent_shares_sum_to_100_for_uneven_split(app, active_category):
+def test_percent_shares_uneven_split_keeps_one_decimal_place(app, active_category):
     from app.services.rankings import percent_shares
 
-    # 3-nominee uneven split: exact shares would be 50%, 33.33%, 16.67%.
-    assert percent_shares([30, 20, 10]) == [50, 33, 17]
-    assert sum(percent_shares([30, 20, 10])) == 100
+    # 3-nominee uneven split: exact shares are 50%, 33.33%, 16.67%.
+    assert percent_shares([30, 20, 10]) == [50.0, 33.3, 16.7]
 
 
 def test_percent_shares_zero_total_gives_all_zero(app, active_category):
     from app.services.rankings import percent_shares
 
-    assert percent_shares([0, 0, 0]) == [0, 0, 0]
+    assert percent_shares([0, 0, 0]) == [0.0, 0.0, 0.0]
 
 
 def test_percent_key_absent_everywhere_when_switch_off(client, active_category):
@@ -531,7 +530,7 @@ def test_percent_switch_on_exposes_percent_per_category(client, logged_in_client
     assert disallowed_hits == []
 
     nominees = {n["full_name"]: n["percent"] for n in body["categories"][0]["nominees"]}
-    assert nominees == {"Leader": 75, "Follower": 25}
+    assert nominees == {"Leader": 75.0, "Follower": 25.0}
 
 
 def test_test_category_and_deactivated_nominee_do_not_change_percent(client, logged_in_client, active_category):
@@ -554,4 +553,4 @@ def test_test_category_and_deactivated_nominee_do_not_change_percent(client, log
 
     assert [category["name"] for category in body["categories"]] == [Category.query.get(active_category).name]
     nominees = {n["full_name"]: n["percent"] for n in body["categories"][0]["nominees"]}
-    assert nominees == {"Leader": 75, "Follower": 25}
+    assert nominees == {"Leader": 75.0, "Follower": 25.0}

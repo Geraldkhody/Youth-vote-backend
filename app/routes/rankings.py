@@ -18,8 +18,8 @@ admin_rankings_bp = Blueprint("admin_rankings", __name__, url_prefix="/api/admin
 @rankings_bp.get("")
 def public_rankings():
     """Public rank order, plus each nominee's vote count ONLY when an
-    admin has turned rankings_show_counts on, and each nominee's integer
-    "percent" (share of its category's total) ONLY when the percent switch
+    admin has turned rankings_show_counts on, and each nominee's
+    "percent" (share of its category's total, to one decimal place) ONLY when the percent switch
     (DB column rankings_show_levels) is on -- no totals, gaps or other admin
     fields regardless. Hidden entirely while rankings_visible is off,
     whatever the other two settings are."""

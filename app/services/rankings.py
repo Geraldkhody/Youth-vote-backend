@@ -2,7 +2,7 @@
 CLAUDE.md -- the public never sees a vote count unless an admin has turned
 on rankings_show_counts, and even then only each nominee's "votes" integer
 is exposed. Separately, an admin can turn on rankings_show_levels (API name:
-the percent switch) to expose each nominee's integer "percent" -- its share
+the percent switch) to expose each nominee's "percent" -- its share
 of its category's total confirmed votes -- without ever exposing a count.
 
 The cached payload (see compute_public_rankings/get_public_rankings) always
@@ -29,25 +29,14 @@ PUBLIC_RANKINGS_CACHE_KEY = "public_rankings"
 
 
 def percent_shares(votes_list):
-    """Whole-percent share of each value's contribution to the sum of
-    votes_list, using the largest-remainder method so the result always
-    sums to exactly 100 (or all zeros if the total is 0 -- no division by
-    zero, and no category "almost" sums to 100 due to rounding)."""
+    """Each value's share of the sum of votes_list, to one decimal place
+    (same rounding as the admin tallies side -- not rounded off to a whole
+    number). All zeros if the total is 0 -- no division by zero."""
     total = sum(votes_list)
     if total == 0:
-        return [0] * len(votes_list)
+        return [0.0] * len(votes_list)
 
-    exact = [votes * 100 / total for votes in votes_list]
-    shares = [int(value) for value in exact]  # floor -- every value is >= 0
-
-    # The floors undershoot 100 by some amount; hand that remainder out one
-    # point at a time to whichever entries lost the most to flooring.
-    remainder = 100 - sum(shares)
-    by_lost_fraction = sorted(range(len(votes_list)), key=lambda i: exact[i] - shares[i], reverse=True)
-    for i in by_lost_fraction[:remainder]:
-        shares[i] += 1
-
-    return shares
+    return [round(votes * 100 / total, 1) for votes in votes_list]
 
 
 def _rank_nominees(nominees, vote_totals):
@@ -55,10 +44,9 @@ def _rank_nominees(nominees, vote_totals):
     nominees: most votes first, ties broken by name (case-insensitive)
     then id, and a nominee with no votes falls to the bottom naturally.
 
-    Each nominee also gets an integer "percent": its share of the
-    category's total confirmed votes (all of this category's active
-    nominees), computed by percent_shares() so the category's percentages
-    always add up to 100. This is computed unconditionally -- it's part of
+    Each nominee also gets a "percent": its share of the category's total
+    confirmed votes (all of this category's active nominees), to one
+    decimal place, computed by percent_shares(). This is computed unconditionally -- it's part of
     the cached payload, and whether it's actually shown to the public is
     decided later, per request, in build_public_categories.
     """
