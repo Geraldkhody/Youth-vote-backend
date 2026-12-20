@@ -20,6 +20,7 @@ from app.models.category import Category
 from app.models.nominee import Nominee
 from app.models.transaction import Transaction
 from app.models.vote import Vote
+from app.models.voting_settings import _isoformat_utc, get_settings
 from app.services.pricing import format_cedis
 
 TEST_REFERENCE_PREFIX = "TEST"
@@ -87,12 +88,43 @@ def _rank_nominees_by_percent(nominees, vote_totals):
     return ranked
 
 
+def _real_new_vote_totals(after_vote_id):
+    """(total_votes, total_amount_pesewas, successful_payments) for real
+    votes with Vote.id > after_vote_id -- same "real" exclusions as
+    everywhere else in this module. All three come from the same query
+    (one row per vote/its transaction), so they always agree with each
+    other."""
+    query = (
+        db.session.query(
+            db.func.coalesce(db.func.sum(Vote.quantity), 0),
+            db.func.coalesce(db.func.sum(Transaction.amount_pesewas), 0),
+            db.func.count(Vote.id),
+        )
+        .join(Transaction, Vote.transaction_id == Transaction.id)
+        .join(Nominee, Vote.nominee_id == Nominee.id)
+        .join(Category, Nominee.category_id == Category.id)
+        .filter(Category.is_test.is_(False))
+        .filter(Vote.id > after_vote_id)
+    )
+    query = _exclude_fake_test_transactions(query)
+    total_votes, total_amount_pesewas, successful_payments = query.one()
+    return int(total_votes), int(total_amount_pesewas), int(successful_payments)
+
+
 def compute_viewer_tallies():
     """Build the /api/viewer/tallies payload: a summary of real paid
     votes/payments (with the total amount pre-formatted as display text,
     same convention as admin_tallies.py), plus each non-test category's
     active nominees ranked by percent share -- no vote counts or amounts
     anywhere in categories.
+
+    When "viewer reporting" is enabled (see app/services/voting_settings.py
+    and app/services/viewer_reporting.py), the summary's totals are the
+    admin's starting figures plus only the real votes/payments recorded
+    after the moment those figures were set -- never the real totals
+    themselves. The per-category percent table (below) is always based on
+    every real vote, regardless of viewer reporting -- see rule 5 of the
+    task this was built from.
     """
     vote_totals = _real_paid_vote_totals_by_nominee()
     total_votes = sum(vote_totals.values())
@@ -109,6 +141,31 @@ def compute_viewer_tallies():
     )
     success_query = _exclude_fake_test_transactions(success_query)
     successful_payments, total_amount_pesewas = success_query.one()
+
+    settings = get_settings()
+    if settings.viewer_report_enabled:
+        new_votes, new_amount_pesewas, new_payments = _real_new_vote_totals(settings.viewer_after_vote_id or 0)
+        summary_total_votes = settings.viewer_start_votes + new_votes
+        summary_total_amount_pesewas = settings.viewer_start_amount_pesewas + new_amount_pesewas
+        summary_successful_payments = settings.viewer_start_payments + new_payments
+        reporting = {
+            "adjusted": True,
+            "start_votes": settings.viewer_start_votes,
+            "start_amount_pesewas": settings.viewer_start_amount_pesewas,
+            "start_payments": settings.viewer_start_payments,
+            "since": _isoformat_utc(settings.viewer_report_set_at),
+        }
+    else:
+        summary_total_votes = total_votes
+        summary_total_amount_pesewas = int(total_amount_pesewas)
+        summary_successful_payments = int(successful_payments)
+        reporting = {
+            "adjusted": False,
+            "start_votes": None,
+            "start_amount_pesewas": None,
+            "start_payments": None,
+            "since": None,
+        }
 
     categories = Category.query.filter_by(is_test=False).order_by(Category.name).all()
     category_ids = [category.id for category in categories]
@@ -132,9 +189,10 @@ def compute_viewer_tallies():
 
     return {
         "summary": {
-            "total_votes": total_votes,
-            "total_amount_cedis": format_cedis(int(total_amount_pesewas)),
-            "successful_payments": int(successful_payments),
+            "total_votes": summary_total_votes,
+            "total_amount_cedis": format_cedis(summary_total_amount_pesewas),
+            "successful_payments": summary_successful_payments,
+            "reporting": reporting,
         },
         "categories": category_payloads,
     }

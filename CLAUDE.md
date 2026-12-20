@@ -29,6 +29,7 @@ A parish youth awards system. Public users nominate people for award categories 
 - If the API shape changes, say so, because the frontend depends on it.
 - The viewer role is read-only. It only uses `/api/viewer` endpoints with their own minimal serializers, phone numbers masked to the last 4 digits, and no vote counts per category or nominee (only percent).
 - Code style: intermediate Flask. Familiar patterns, descriptive names, short functions, comments on anything non-obvious (locking, transactions, validation).
+- Viewer summary figures may be a reported starting figure plus new real votes; the API always says so in summary.reporting.adjusted and never shows a viewer the real total.
 
 ## Commands
 
