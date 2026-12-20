@@ -1,6 +1,6 @@
 from flask import Blueprint, g, jsonify, request
 
-from app.auth_utils import admin_required, generate_admin_token, get_current_admin_id
+from app.auth_utils import generate_admin_token, get_current_admin_id, viewer_or_admin_required
 from app.extensions import db
 from app.models.admin_user import AdminUser
 from app.services.audit import log_audit
@@ -29,7 +29,7 @@ def login():
     db.session.commit()
 
     token = generate_admin_token(admin.id)
-    return jsonify(name=admin.name, email=admin.email, token=token)
+    return jsonify(name=admin.name, email=admin.email, role=admin.role, token=token)
 
 
 @auth_bp.post("/logout")
@@ -46,11 +46,11 @@ def logout():
 
 
 @auth_bp.get("/me")
-@admin_required
+@viewer_or_admin_required
 def me():
     admin = AdminUser.query.get(g.admin_id)
     if admin is None:
         # Admin was deleted after the token was issued; treat it as invalid.
         return jsonify(error="authentication required"), 401
 
-    return jsonify(name=admin.name, email=admin.email)
+    return jsonify(name=admin.name, email=admin.email, role=admin.role)

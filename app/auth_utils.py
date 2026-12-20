@@ -3,6 +3,8 @@ from functools import wraps
 from flask import current_app, g, jsonify, request
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
+from app.models.admin_user import AdminUser
+
 # How long a login token stays valid. Admins have to log in again after this.
 TOKEN_MAX_AGE_SECONDS = 2 * 24 * 60 * 60  # 7 days
 
@@ -44,21 +46,55 @@ def get_current_admin_id():
         return None
 
 
+def get_current_admin():
+    """Look up the full AdminUser row for the current request's token.
+
+    Returns None under the same conditions as get_current_admin_id (no
+    token, or an invalid/expired one), and also if the token is otherwise
+    valid but the admin row it names no longer exists.
+    """
+    admin_id = get_current_admin_id()
+    if admin_id is None:
+        return None
+    return AdminUser.query.get(admin_id)
+
+
 def admin_required(view_func):
-    """Decorator for routes that need a logged-in admin.
+    """Decorator for routes that need a logged-in admin with role "admin".
 
     Verifies the bearer token from the Authorization header (set by
-    /api/auth/login) and stores the admin id on flask.g for the rest of the
-    request -- e.g. log_audit() reads it from there. Returns 401 with a
-    clear message if the token is missing or invalid.
+    /api/auth/login), stores the admin id on flask.g for the rest of the
+    request -- e.g. log_audit() reads it from there -- and rejects anyone
+    whose role isn't "admin" (e.g. a read-only "viewer") with 403. This is
+    deny-by-default: every admin route, present or future, requires role
+    "admin" unless it uses a different decorator instead.
     """
 
     @wraps(view_func)
     def wrapper(*args, **kwargs):
-        admin_id = get_current_admin_id()
-        if not admin_id:
+        admin = get_current_admin()
+        if admin is None:
             return jsonify(error="authentication required"), 401
-        g.admin_id = admin_id
+        if admin.role != "admin":
+            return jsonify(error="admin access required"), 403
+        g.admin_id = admin.id
+        return view_func(*args, **kwargs)
+
+    return wrapper
+
+
+def viewer_or_admin_required(view_func):
+    """Decorator for the read-only /api/viewer routes: accepts either
+    role, "admin" or "viewer". Never use this on a route that writes
+    anything -- a "viewer" must stay read-only everywhere.
+    """
+
+    @wraps(view_func)
+    def wrapper(*args, **kwargs):
+        admin = get_current_admin()
+        if admin is None:
+            return jsonify(error="authentication required"), 401
+        g.admin_id = admin.id
         return view_func(*args, **kwargs)
 
     return wrapper

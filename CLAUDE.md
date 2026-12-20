@@ -27,6 +27,7 @@ A parish youth awards system. Public users nominate people for award categories 
 - Never store or return plain passwords or password hashes in responses or audit details.
 - Public responses never include phone numbers or vote counts unless `rankings_show_counts` is on. They may include an integer `percent` (share of the category total) only when the percent switch is on. Percentages are always computed on the server.
 - If the API shape changes, say so, because the frontend depends on it.
+- The viewer role is read-only. It only uses `/api/viewer` endpoints with their own minimal serializers, phone numbers masked to the last 4 digits, and no vote counts per category or nominee (only percent).
 - Code style: intermediate Flask. Familiar patterns, descriptive names, short functions, comments on anything non-obvious (locking, transactions, validation).
 
 ## Commands

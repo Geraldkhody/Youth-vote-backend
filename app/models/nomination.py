@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from app.extensions import db
+from app.utils import mask_phone_last4
 
 
 class Nomination(db.Model):
@@ -38,6 +39,23 @@ class Nomination(db.Model):
             "nominee_phone": self.nominee_phone,
             "nominator_name": self.nominator_name,
             "nominator_phone": self.nominator_phone,
+            "status": self.status,
+            "created_at": self.created_at.isoformat(),
+            "nominee_id": self.nominee_id,
+            "rejection_reason": self.rejection_reason,
+            "reviewed_at": self.reviewed_at.isoformat() if self.reviewed_at else None,
+        }
+
+    def to_viewer_dict(self):
+        """Minimal, read-only representation for the viewer role: both
+        phone numbers masked to their last 4 digits, never sent in full."""
+        return {
+            "id": self.id,
+            "category_id": self.category_id,
+            "nominee_name": self.nominee_name,
+            "nominee_phone": mask_phone_last4(self.nominee_phone),
+            "nominator_name": self.nominator_name,
+            "nominator_phone": mask_phone_last4(self.nominator_phone),
             "status": self.status,
             "created_at": self.created_at.isoformat(),
             "nominee_id": self.nominee_id,

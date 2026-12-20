@@ -19,6 +19,14 @@ class AdminUser(db.Model):
     password_hash = db.Column(db.String(255), nullable=False)
 
     is_active = db.Column(db.Boolean, nullable=False, default=True)
+
+    # "admin" can do everything today's admin routes allow. "viewer" is
+    # read-only: @admin_required (app/auth_utils.py) rejects it on every
+    # admin route, and it only has access to the read-only /api/viewer
+    # routes via @viewer_or_admin_required. Defaults to "admin" so every
+    # existing admin user keeps working exactly as before.
+    role = db.Column(db.Enum("admin", "viewer", name="admin_role"), nullable=False, default="admin")
+
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
     def set_password(self, password):
@@ -33,5 +41,6 @@ class AdminUser(db.Model):
             "name": self.name,
             "email": self.email,
             "is_active": self.is_active,
+            "role": self.role,
             "created_at": self.created_at.isoformat(),
         }

@@ -43,3 +43,12 @@ class Category(db.Model):
             "is_test": self.is_test,
             "created_at": self.created_at.isoformat(),
         }
+
+    def to_viewer_dict(self):
+        """Minimal representation for the read-only viewer role: no
+        is_test (test categories aren't listed at all) and no vote data."""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "description": self.description,
+        }

@@ -40,8 +40,12 @@ def register_cli(app):
     """Register custom `flask` CLI commands on the app."""
 
     @app.cli.command("create-admin")
-    def create_admin():
-        """Interactively create an admin user (flask create-admin)."""
+    @click.option(
+        "--role", type=click.Choice(["admin", "viewer"]), default="admin",
+        help="Account role: 'admin' (full access) or 'viewer' (read-only). Default: admin.",
+    )
+    def create_admin(role):
+        """Interactively create an admin or viewer user (flask create-admin)."""
         name = click.prompt("Name")
         email = click.prompt("Email").strip()
         password = click.prompt("Password", hide_input=True, confirmation_prompt=True)
@@ -51,12 +55,12 @@ def register_cli(app):
             click.echo(f"Error: an admin with email '{email}' already exists.")
             return
 
-        admin = AdminUser(name=name, email=email, is_active=True)
+        admin = AdminUser(name=name, email=email, is_active=True, role=role)
         admin.set_password(password)
         db.session.add(admin)
         db.session.commit()
 
-        click.echo(f"Admin '{name}' ({email}) created.")
+        click.echo(f"{role.capitalize()} '{name}' ({email}) created.")
 
     @app.cli.command("hubtel-sweep")
     def hubtel_sweep():

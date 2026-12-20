@@ -24,3 +24,12 @@ def normalize_phone(phone):
         return phone
 
     return None
+
+
+def mask_phone_last4(phone):
+    """Mask a phone number down to its last 4 digits, e.g.
+    "233241234567" -> "********4567". Used by the read-only viewer role,
+    which must never be sent a full phone number."""
+    if not phone or len(phone) <= 4:
+        return phone
+    return "*" * (len(phone) - 4) + phone[-4:]

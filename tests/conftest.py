@@ -81,6 +81,19 @@ def admin_user(app):
 
 
 @pytest.fixture
+def viewer_user(app):
+    """An active viewer (read-only role), for viewer-role tests."""
+    from app.models.admin_user import AdminUser
+
+    with app.app_context():
+        viewer = AdminUser(name="Viewer User", email="viewer@example.com", is_active=True, role="viewer")
+        viewer.set_password("secret123")
+        db.session.add(viewer)
+        db.session.commit()
+        return viewer.id
+
+
+@pytest.fixture
 def inactive_admin(app):
     """A deactivated admin, to test that login refuses them."""
     from app.models.admin_user import AdminUser
@@ -103,6 +116,20 @@ def logged_in_client(client, admin_user):
     request this client makes from here on.
     """
     response = client.post("/api/auth/login", json={"email": "admin@example.com", "password": "secret123"})
+    token = response.get_json()["token"]
+
+    auth_header = {"Authorization": f"Bearer {token}"}
+    for method in ("get", "post", "patch", "put", "delete"):
+        setattr(client, method, functools.partial(getattr(client, method), headers=auth_header))
+
+    return client
+
+
+@pytest.fixture
+def viewer_logged_in_client(client, viewer_user):
+    """A test client already logged in as the viewer_user fixture -- same
+    idea as logged_in_client, but for the read-only viewer role."""
+    response = client.post("/api/auth/login", json={"email": "viewer@example.com", "password": "secret123"})
     token = response.get_json()["token"]
 
     auth_header = {"Authorization": f"Bearer {token}"}
