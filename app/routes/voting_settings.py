@@ -76,9 +76,8 @@ def resume_voting_route():
 def _viewer_reporting_dict(settings):
     return {
         "enabled": settings.viewer_report_enabled,
-        "start_votes": settings.viewer_start_votes,
-        "start_amount_pesewas": settings.viewer_start_amount_pesewas,
-        "start_payments": settings.viewer_start_payments,
+        "subtract_votes": settings.viewer_subtract_votes,
+        "subtract_payments": settings.viewer_subtract_payments,
         "since": _isoformat_utc(settings.viewer_report_set_at),
     }
 
@@ -97,9 +96,8 @@ def patch_viewer_reporting_route():
     try:
         settings = update_viewer_reporting(
             enabled=data.get("enabled"),
-            start_votes=data.get("start_votes"),
-            start_amount_pesewas=data.get("start_amount_pesewas"),
-            start_payments=data.get("start_payments"),
+            subtract_votes=data.get("subtract_votes"),
+            subtract_payments=data.get("subtract_payments"),
         )
     except ValueError as error:
         return jsonify(error=str(error)), 400

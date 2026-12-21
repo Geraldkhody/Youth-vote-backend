@@ -69,17 +69,17 @@ class VotingSettings(db.Model):
     # while this row still points at them.
     updated_by = db.Column(db.Integer, db.ForeignKey("admin_users.id", ondelete="RESTRICT"), nullable=True)
 
-    # "Viewer reporting": lets an admin set a starting figure that the
-    # viewer role's /api/viewer/tallies summary shows, on top of the real
-    # new votes counted after that moment -- see app/services/viewer_reporting.py.
-    # Off by default. These never affect the admin tallies or the public
-    # rankings, which always use the real totals.
+    # "Viewer reporting": lets an admin set amounts to SUBTRACT from the
+    # real totals shown to the viewer role's /api/viewer/tallies -- see
+    # app/services/viewer_reporting.py. Off by default. These never affect
+    # the admin tallies or the public rankings, which always use the real
+    # totals.
     viewer_report_enabled = db.Column(db.Boolean, nullable=False, default=False)
-    viewer_start_votes = db.Column(db.Integer, nullable=True)
+    viewer_subtract_votes = db.Column(db.Integer, nullable=True)
+    viewer_subtract_payments = db.Column(db.Integer, nullable=True)
+    # Unused since the amount is now derived from the (subtracted) vote
+    # count -- kept in place because the system is live.
     viewer_start_amount_pesewas = db.Column(db.Integer, nullable=True)
-    viewer_start_payments = db.Column(db.Integer, nullable=True)
-    # The highest real Vote.id that existed at the moment the figures were
-    # last set -- only votes with a higher id than this are added on top.
     viewer_after_vote_id = db.Column(db.Integer, nullable=True)
     viewer_report_set_at = db.Column(db.DateTime, nullable=True)
 
