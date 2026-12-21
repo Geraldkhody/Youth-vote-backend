@@ -1,0 +1,9 @@
+D:\New folder\Project\Web\HolySpirit\Vote-R\backend\.venv\lib\site-packages\requests\__init__.py:113: RequestsDependencyWarning: urllib3 (2.8.0) or chardet (7.7.0)/charset_normalizer (3.5.2) doesn't match a supported version!
+  warnings.warn(
+ * Debug mode: off
+WARNING: This is a development server. Do not use it in a production deployment. Use a production WSGI server instead.
+ * Running on http://127.0.0.1:5001
+Press CTRL+C to quit
+127.0.0.1 - - [21/Dec/2026 14:47:08] "GET /api/health HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 14:47:23] "GET /api/health HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 15:15:11] "GET /api/categories HTTP/1.1" 200 -

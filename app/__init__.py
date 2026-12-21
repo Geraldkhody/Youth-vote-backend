@@ -50,6 +50,7 @@ def create_app(config_overrides=None):
     from app.routes.rankings import rankings_bp, admin_rankings_bp
     from app.routes.tallies_admin import admin_tallies_bp
     from app.routes.viewer import viewer_bp
+    from app.routes.documents_admin import admin_documents_bp
 
     app.register_blueprint(categories_bp)
     app.register_blueprint(admin_categories_bp)
@@ -68,6 +69,7 @@ def create_app(config_overrides=None):
     app.register_blueprint(admin_rankings_bp)
     app.register_blueprint(admin_tallies_bp)
     app.register_blueprint(viewer_bp)
+    app.register_blueprint(admin_documents_bp)
 
     # Hubtel USSD stub routes (app/routes/hubtel.py) only register when a
     # real path token is configured. Without this, the URL would be
