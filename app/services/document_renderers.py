@@ -1,10 +1,17 @@
 """Turns the neutral document structure from
 app/services/documents.py (build_document_data) into an actual file --
 one function per format. Each renderer only reads
-{"generated_at", "categories", "sections"} and returns a ready-to-send
-BytesIO; none of them touch the database, so a new section added to the
-registry in documents.py needs no renderer change, as long as it reuses
-the same {"type": "heading"/"table", ...} element shapes.
+{"generated_at", "categories", "sections", "notice"} and returns a
+ready-to-send BytesIO; none of them touch the database, so a new
+section added to the registry in documents.py needs no renderer
+change, as long as it reuses the same {"type": "heading"/"table", ...}
+element shapes.
+
+"notice" is an optional document-level string (not tied to any one
+section): when present, every renderer draws it as a clearly visible
+amber-tinted box right under the title, before any section. It's used
+by app/services/viewer_documents.py to warn that the figures shown are
+a demonstration view, not the real votes/amount.
 
 Visual design (same across all three formats): the app's palette --
 primary green #14684A, deep green #0F4D36, tint #E3EDE0, tint border
@@ -102,6 +109,7 @@ def render_pdf(document):
     MUTED_GREY = colors.HexColor("#6B7770")
     ZEBRA = colors.HexColor("#F4F8F2")
     BAND_SUBTITLE = colors.HexColor("#DCEBD9")
+    AMBER_TINT = colors.HexColor("#FCEEDD")
 
     margin = 18 * mm
     page_width, page_height = A4
@@ -235,6 +243,35 @@ def render_pdf(document):
             c.drawString(14, self.height / 2 - 3, self.text)
             c.restoreState()
 
+    class _NoticeBox(Flowable):
+        """Document-level warning box (see module docstring's "notice"
+        note): amber tint background and border, wrapped bold text."""
+
+        def __init__(self, text):
+            Flowable.__init__(self)
+            self.text = text
+
+        def wrap(self, avail_width, avail_height):
+            self.width = avail_width
+            self._lines = simpleSplit(self.text, "Helvetica-Bold", 9.5, avail_width - 24)
+            self.height = len(self._lines) * 13 + 16
+            return self.width, self.height
+
+        def draw(self):
+            c = self.canv
+            c.saveState()
+            c.setFillColor(AMBER_TINT)
+            c.setStrokeColor(HIGHLIGHT_AMBER)
+            c.setLineWidth(1)
+            c.roundRect(1, 1, self.width - 2, self.height - 2, 6, fill=1, stroke=1)
+            c.setFillColor(DARK_TEXT)
+            c.setFont("Helvetica-Bold", 9.5)
+            y = self.height - 14
+            for line in self._lines:
+                c.drawString(12, y, line)
+                y -= 13
+            c.restoreState()
+
     class _StatBox(Flowable):
         """One summary stat box: tint background and border, rounded
         corners, a large number with a small label underneath."""
@@ -339,6 +376,11 @@ def render_pdf(document):
     subtitle = f"Categories: {_categories_text(document)}"
     flowables = [_HeaderBand("Youth Awards Report", subtitle), Spacer(1, 16)]
 
+    notice_text = document.get("notice")
+    if notice_text:
+        flowables.append(_NoticeBox(_xml_escape(notice_text)))
+        flowables.append(Spacer(1, 14))
+
     for section in document["sections"]:
         flowables.append(Paragraph(section["title"], heading_style))
 
@@ -431,6 +473,7 @@ def render_docx(document):
     DEEP_GREEN_FILL = "0F4D36"
     ZEBRA_FILL = "F4F8F2"
     TINT_FILL = "E3EDE0"
+    AMBER_TINT_FILL = "FCEEDD"
 
     align_map = {
         "LEFT": WD_ALIGN_PARAGRAPH.LEFT, "CENTER": WD_ALIGN_PARAGRAPH.CENTER, "RIGHT": WD_ALIGN_PARAGRAPH.RIGHT,
@@ -442,6 +485,16 @@ def render_docx(document):
         shading.set(qn("w:color"), "auto")
         shading.set(qn("w:fill"), hex_color)
         cell._tc.get_or_add_tcPr().append(shading)
+
+    def _border_cell(cell, hex_color):
+        borders = OxmlElement("w:tcBorders")
+        for side in ("top", "left", "bottom", "right"):
+            edge = OxmlElement(f"w:{side}")
+            edge.set(qn("w:val"), "single")
+            edge.set(qn("w:sz"), "8")
+            edge.set(qn("w:color"), hex_color)
+            borders.append(edge)
+        cell._tc.get_or_add_tcPr().append(borders)
 
     def _repeat_header_row(row):
         header_marker = OxmlElement("w:tblHeader")
@@ -491,6 +544,15 @@ def render_docx(document):
     meta_run = meta_paragraph.add_run(f"Categories: {_categories_text(document)}")
     meta_run.font.size = Pt(9.5)
     meta_run.font.color.rgb = MUTED_GREY
+
+    notice_text = document.get("notice")
+    if notice_text:
+        notice_table = doc.add_table(rows=1, cols=1)
+        notice_cell = notice_table.cell(0, 0)
+        _set_cell_text(notice_cell, notice_text, bold=True, color=DARK_TEXT, size=Pt(10.5))
+        _shade_cell(notice_cell, AMBER_TINT_FILL)
+        _border_cell(notice_cell, "E8A33A")
+        doc.add_paragraph()
 
     for section_data in document["sections"]:
         section_heading = doc.add_heading(section_data["title"], level=2)
@@ -577,6 +639,9 @@ def render_xlsx(document):
     ZEBRA_HEX = "F4F8F2"
     BORDER_HEX = "C9DAC5"
     MUTED_GREY_HEX = "6B7770"
+    DARK_TEXT_HEX = "1F2A24"
+    AMBER_HEX = "E8A33A"
+    AMBER_TINT_HEX = "FCEEDD"
 
     header_fill = PatternFill("solid", fgColor=DEEP_GREEN_HEX)
     zebra_fill = PatternFill("solid", fgColor=ZEBRA_HEX)
@@ -586,6 +651,11 @@ def render_xlsx(document):
     meta_font = Font(size=9, color=MUTED_GREY_HEX)
     category_font = Font(bold=True, size=12, color=PRIMARY_GREEN_HEX)
     total_font = Font(bold=True, color=DEEP_GREEN_HEX)
+    notice_font = Font(bold=True, color=DARK_TEXT_HEX)
+
+    notice_fill = PatternFill("solid", fgColor=AMBER_TINT_HEX)
+    amber_side = Side(style="thin", color=AMBER_HEX)
+    notice_border = Border(left=amber_side, right=amber_side, top=amber_side, bottom=amber_side)
 
     thin_side = Side(style="thin", color=BORDER_HEX)
     thin_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
@@ -668,7 +738,7 @@ def render_xlsx(document):
         sheet.freeze_panes = f"A{start_row + 1}"
         return last_row
 
-    def _write_sheet(title, elements):
+    def _write_sheet(title, elements, notice_text=None):
         sheet = wb.create_sheet(_unique_sheet_name(title))
         sheet.sheet_properties.tabColor = PRIMARY_GREEN_HEX
 
@@ -676,6 +746,14 @@ def render_xlsx(document):
         sheet.cell(row=2, column=1, value=categories_line).font = meta_font
         row_cursor = 4
         max_col = 1
+
+        if notice_text:
+            notice_cell = sheet.cell(row=row_cursor, column=1, value=notice_text)
+            notice_cell.font = notice_font
+            notice_cell.fill = notice_fill
+            notice_cell.border = notice_border
+            notice_cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            row_cursor += 2
 
         for element in elements:
             if element["type"] == "heading":
@@ -703,6 +781,8 @@ def render_xlsx(document):
         sheet.page_setup.fitToHeight = 0
         sheet.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
 
+    notice_text = document.get("notice")
+
     for section in document["sections"]:
         if section["key"] == "tallies":
             # Elements alternate [heading, table] per category (see
@@ -710,9 +790,9 @@ def render_xlsx(document):
             elements = section["elements"]
             for i in range(0, len(elements), 2):
                 heading_element, table_element = elements[i], elements[i + 1]
-                _write_sheet(heading_element["text"], [table_element])
+                _write_sheet(heading_element["text"], [table_element], notice_text=notice_text)
         else:
-            _write_sheet(section["title"], section["elements"])
+            _write_sheet(section["title"], section["elements"], notice_text=notice_text)
 
     buffer = BytesIO()
     wb.save(buffer)

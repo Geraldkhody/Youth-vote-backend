@@ -83,6 +83,27 @@ def admin_required(view_func):
     return wrapper
 
 
+def viewer_required(view_func):
+    """Decorator for a route that only the read-only "viewer" role may
+    use -- an "admin" token gets 403 here, the opposite of
+    viewer_or_admin_required. Use this where a route is viewer-specific
+    (e.g. its own document generator) and an admin already has an
+    equivalent admin-only route.
+    """
+
+    @wraps(view_func)
+    def wrapper(*args, **kwargs):
+        admin = get_current_admin()
+        if admin is None:
+            return jsonify(error="authentication required"), 401
+        if admin.role != "viewer":
+            return jsonify(error="viewer access required"), 403
+        g.admin_id = admin.id
+        return view_func(*args, **kwargs)
+
+    return wrapper
+
+
 def viewer_or_admin_required(view_func):
     """Decorator for the read-only /api/viewer routes: accepts either
     role, "admin" or "viewer". Never use this on a route that writes

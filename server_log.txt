@@ -7,3 +7,11 @@ Press CTRL+C to quit
 127.0.0.1 - - [21/Dec/2026 14:47:08] "GET /api/health HTTP/1.1" 200 -
 127.0.0.1 - - [21/Dec/2026 14:47:23] "GET /api/health HTTP/1.1" 200 -
 127.0.0.1 - - [21/Dec/2026 15:15:11] "GET /api/categories HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 17:34:08] "GET /api/viewer/categories HTTP/1.1" 401 -
+127.0.0.1 - - [21/Dec/2026 17:34:32] "GET /api/viewer/categories HTTP/1.1" 401 -
+127.0.0.1 - - [21/Dec/2026 17:35:13] "POST /api/auth/login HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 17:35:13] "GET /api/viewer/documents/options HTTP/1.1" 404 -
+127.0.0.1 - - [21/Dec/2026 17:35:18] "POST /api/auth/login HTTP/1.1" 200 -
+127.0.0.1 - - [21/Dec/2026 17:35:18] "GET /api/viewer/documents/options HTTP/1.1" 404 -
+127.0.0.1 - - [21/Dec/2026 17:35:25] "GET /api/viewer/categories HTTP/1.1" 401 -
+127.0.0.1 - - [21/Dec/2026 17:35:25] "POST /api/viewer/documents HTTP/1.1" 404 -
