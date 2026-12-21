@@ -245,6 +245,70 @@ def test_unknown_format_returns_400(logged_in_client, active_category):
     assert response.status_code == 400
 
 
+# (e) a category name with characters Excel/PDF/Word all have to cope
+# with doesn't crash any format, on either the admin or the viewer route.
+
+ODD_NAME = "Knights / Ladies: Best & Brightest <1> [A]?"
+
+
+def test_odd_category_name_generates_all_formats_both_routes(app, admin_user, viewer_user):
+    with app.app_context():
+        odd_category = Category(name=ODD_NAME, code_letter="K", is_active=True)
+        db.session.add(odd_category)
+        db.session.commit()
+        nominee = _add_nominee(odd_category.id, "K10", "Winner")
+        _add_paid_vote(nominee.id, 2, "VODD01")
+        odd_category_id = odd_category.id
+
+    # Each role needs its own client/token -- logged_in_client and
+    # viewer_logged_in_client share one underlying test client and would
+    # overwrite each other's Authorization header if used together.
+    # The viewer route also rejects a "votes" column while the
+    # demonstration view is off (default here), so it gets its own
+    # sections config without that column.
+    viewer_sections = {
+        "summary": {"enabled": True, "total_votes": True, "total_amount": True, "successful_payments": True},
+        "tallies": {"enabled": True, "rank": True, "code": True, "votes": False, "percent": True},
+    }
+    cases = (
+        ("admin@example.com", "/api/admin/documents", ALL_SECTIONS),
+        ("viewer@example.com", "/api/viewer/documents", viewer_sections),
+    )
+    for email, url, sections in cases:
+        role_client = app.test_client()
+        login = role_client.post("/api/auth/login", json={"email": email, "password": "secret123"})
+        token = login.get_json()["token"]
+        for fmt in ("pdf", "docx", "xlsx"):
+            response = role_client.post(url, json={
+                "format": fmt, "category_ids": [odd_category_id], "sections": sections,
+            }, headers={"Authorization": f"Bearer {token}"})
+            assert response.status_code == 200, (url, fmt, response.get_json(silent=True))
+            assert len(response.data) > 0
+
+
+def test_renderer_failure_returns_500_json_and_logs(app, logged_in_client, active_category, monkeypatch):
+    import app.routes.documents_admin as documents_admin
+
+    def _boom(document):
+        raise RuntimeError("renderer exploded")
+
+    monkeypatch.setitem(documents_admin._RENDERERS, "pdf", _boom)
+
+    logged_exceptions = []
+    monkeypatch.setattr(
+        app.logger, "exception",
+        lambda *args, **kwargs: logged_exceptions.append(args),
+    )
+
+    response = logged_in_client.post("/api/admin/documents", json={
+        "format": "pdf", "category_ids": [active_category], "sections": ALL_SECTIONS,
+    })
+
+    assert response.status_code == 500
+    assert response.get_json() == {"error": "Could not generate the document"}
+    assert len(logged_exceptions) == 1
+
+
 def test_test_only_category_id_returns_400(app, logged_in_client):
     with app.app_context():
         test_category = Category(name="Hidden", code_letter="Z", is_test=True)

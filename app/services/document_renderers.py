@@ -31,10 +31,14 @@ text; Excel instead writes the typed value itself with a matching
 number format, so its own thousands/decimal separators apply.
 """
 
+import re
 from io import BytesIO
 from xml.sax.saxutils import escape as _xml_escape
 
 from app.services.documents import Amount
+
+# Characters Excel forbids in a sheet name.
+_INVALID_SHEET_CHARS = re.compile(r"[\\/?*\[\]:]")
 
 # Column alignment is decided by header text, not position, since the
 # section registry (app/services/documents.py) only ever emits this
@@ -688,19 +692,26 @@ def render_xlsx(document):
     wb.remove(wb.active)  # the default blank sheet -- we create our own below
 
     categories_line = f"Categories: {_categories_text(document)}"
-    used_sheet_names = set()
+    used_sheet_names_lower = set()
 
     def _unique_sheet_name(name):
-        # Excel sheet names are capped at 31 characters and must be
-        # unique within the workbook.
-        safe = (name or "Sheet")[:31]
+        # Excel sheet names: capped at 31 characters, unique within the
+        # workbook (case-insensitively), and must not contain any of
+        # \ / ? * [ ] : or start/end with an apostrophe. A category name
+        # is free text (e.g. "Knights / Ladies") so it can contain any
+        # of these -- replace them rather than let openpyxl raise.
+        safe = _INVALID_SHEET_CHARS.sub(" ", name or "")
+        safe = " ".join(safe.split())  # collapse repeated/leading/trailing spaces
+        safe = safe.strip("'")
+        safe = safe[:31].strip() or "Sheet"
+
         candidate = safe
         counter = 2
-        while candidate in used_sheet_names:
-            suffix = f" ({counter})"
+        while candidate.lower() in used_sheet_names_lower:
+            suffix = f" {counter}"
             candidate = safe[: 31 - len(suffix)] + suffix
             counter += 1
-        used_sheet_names.add(candidate)
+        used_sheet_names_lower.add(candidate.lower())
         return candidate
 
     def _write_table(sheet, start_row, headers, rows, total_row):

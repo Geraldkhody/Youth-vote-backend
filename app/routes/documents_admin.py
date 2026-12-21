@@ -1,4 +1,4 @@
-from flask import Blueprint, jsonify, request, send_file
+from flask import Blueprint, current_app, jsonify, request, send_file
 
 from app.auth_utils import admin_required
 from app.services.document_renderers import render_docx, render_pdf, render_xlsx
@@ -26,9 +26,13 @@ def generate_document():
     if errors:
         return jsonify(error="; ".join(errors)), 400
 
-    document = build_document_data(parsed["categories"], parsed["sections_config"])
-    file_buffer = _RENDERERS[parsed["format"]](document)
-    filename = generate_filename(parsed["format"], document["generated_at"])
+    try:
+        document = build_document_data(parsed["categories"], parsed["sections_config"])
+        file_buffer = _RENDERERS[parsed["format"]](document)
+        filename = generate_filename(parsed["format"], document["generated_at"])
+    except Exception:  # noqa: BLE001 -- must never leak a stack trace to the client
+        current_app.logger.exception("document generation failed: format=%s", parsed["format"])
+        return jsonify(error="Could not generate the document"), 500
 
     return send_file(
         file_buffer,
