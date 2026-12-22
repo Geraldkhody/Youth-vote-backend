@@ -6,7 +6,3 @@ PyMySQL==1.1.1
 python-dotenv==1.0.1
 requests==2.32.3
 pytest==8.3.3
-reportlab==4.2.5
-python-docx==1.1.2
-openpyxl==3.1.5
-pypdf==5.1.0
