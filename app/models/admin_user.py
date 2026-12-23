@@ -23,9 +23,12 @@ class AdminUser(db.Model):
     # "admin" can do everything today's admin routes allow. "viewer" is
     # read-only: @admin_required (app/auth_utils.py) rejects it on every
     # admin route, and it only has access to the read-only /api/viewer
-    # routes via @viewer_or_admin_required. Defaults to "admin" so every
-    # existing admin user keeps working exactly as before.
-    role = db.Column(db.Enum("admin", "viewer", name="admin_role"), nullable=False, default="admin")
+    # routes via @viewer_or_admin_required. "committee" is deny-by-default
+    # too: @committee_required only allows it on /api/committee routes --
+    # it can't reach /api/viewer or /api/admin, and an "admin" token can't
+    # score (see app/services/committee_scoring.py). Defaults to "admin"
+    # so every existing admin user keeps working exactly as before.
+    role = db.Column(db.Enum("admin", "viewer", "committee", name="admin_role"), nullable=False, default="admin")
 
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 

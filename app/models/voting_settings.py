@@ -83,6 +83,13 @@ class VotingSettings(db.Model):
     viewer_after_vote_id = db.Column(db.Integer, nullable=True)
     viewer_report_set_at = db.Column(db.DateTime, nullable=True)
 
+    # Committee scoring (app/services/committee_scoring.py). Locking stops
+    # any further PUT /api/committee/scores/<id> calls (409) but never
+    # affects reading. What GET /api/results shows is controlled per
+    # category by categories.results_stage (app/services/results_release.py),
+    # not by a setting here.
+    committee_scoring_locked = db.Column(db.Boolean, nullable=False, default=False)
+
     def to_dict(self):
         return {
             "id": self.id,

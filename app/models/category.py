@@ -30,6 +30,14 @@ class Category(db.Model):
     # back off once it has any (see app/services/categories.py).
     is_test = db.Column(db.Boolean, nullable=False, default=False)
 
+    # Two-step public results release for this category: "hidden" (the
+    # default -- nothing shown), "public" (the 60% public-vote share only),
+    # "final" (adds the 40% committee share -- see
+    # app/services/results_release.py and app/routes/results.py). Replaces
+    # the old single voting_settings.final_results_published switch, which
+    # released every category at once.
+    results_stage = db.Column(db.Enum("hidden", "public", "final", name="results_stage"), nullable=False, default="hidden")
+
     created_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
 
     def to_dict(self):
@@ -41,6 +49,7 @@ class Category(db.Model):
             "description": self.description,
             "is_active": self.is_active,
             "is_test": self.is_test,
+            "results_stage": self.results_stage,
             "created_at": self.created_at.isoformat(),
         }
 

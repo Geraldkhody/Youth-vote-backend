@@ -10,3 +10,4 @@ from app.models.transaction import Transaction  # noqa: F401
 from app.models.vote import Vote  # noqa: F401
 from app.models.ussd_session import UssdSession  # noqa: F401
 from app.models.rankings_cache import RankingsCache  # noqa: F401
+from app.models.committee_score import CommitteeScore  # noqa: F401

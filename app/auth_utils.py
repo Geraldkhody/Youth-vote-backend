@@ -104,9 +104,48 @@ def viewer_required(view_func):
     return wrapper
 
 
+def committee_required(view_func):
+    """Decorator for the /api/committee routes: only role "committee" may
+    use them -- an "admin" or "viewer" token gets 403, same deny-by-default
+    shape as admin_required/viewer_required. Committee members never reach
+    /api/viewer or /api/admin, and admins never reach /api/committee.
+    """
+
+    @wraps(view_func)
+    def wrapper(*args, **kwargs):
+        admin = get_current_admin()
+        if admin is None:
+            return jsonify(error="authentication required"), 401
+        if admin.role != "committee":
+            return jsonify(error="committee access required"), 403
+        g.admin_id = admin.id
+        return view_func(*args, **kwargs)
+
+    return wrapper
+
+
+def any_role_required(view_func):
+    """Decorator for a route any logged-in account may use, whatever its
+    role -- today just GET /api/auth/me ("who am I"). Never use this for
+    anything role-specific; every other route uses a role-checking
+    decorator instead.
+    """
+
+    @wraps(view_func)
+    def wrapper(*args, **kwargs):
+        admin = get_current_admin()
+        if admin is None:
+            return jsonify(error="authentication required"), 401
+        g.admin_id = admin.id
+        return view_func(*args, **kwargs)
+
+    return wrapper
+
+
 def viewer_or_admin_required(view_func):
     """Decorator for the read-only /api/viewer routes: accepts either
-    role, "admin" or "viewer". Never use this on a route that writes
+    role, "admin" or "viewer" -- but NOT "committee", which only ever
+    uses @committee_required. Never use this on a route that writes
     anything -- a "viewer" must stay read-only everywhere.
     """
 
@@ -115,6 +154,8 @@ def viewer_or_admin_required(view_func):
         admin = get_current_admin()
         if admin is None:
             return jsonify(error="authentication required"), 401
+        if admin.role not in ("admin", "viewer"):
+            return jsonify(error="admin or viewer access required"), 403
         g.admin_id = admin.id
         return view_func(*args, **kwargs)
 

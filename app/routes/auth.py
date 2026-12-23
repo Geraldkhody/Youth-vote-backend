@@ -1,6 +1,6 @@
 from flask import Blueprint, g, jsonify, request
 
-from app.auth_utils import generate_admin_token, get_current_admin_id, viewer_or_admin_required
+from app.auth_utils import any_role_required, generate_admin_token, get_current_admin_id
 from app.extensions import db
 from app.models.admin_user import AdminUser
 from app.services.audit import log_audit
@@ -46,7 +46,7 @@ def logout():
 
 
 @auth_bp.get("/me")
-@viewer_or_admin_required
+@any_role_required
 def me():
     admin = AdminUser.query.get(g.admin_id)
     if admin is None:
